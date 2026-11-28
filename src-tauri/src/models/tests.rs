@@ -10,12 +10,12 @@ use itop_kit::{
 };
 use serde_json::{Value, json};
 
-use super::app_router::{AppConfig, AppRouter, route_workspace};
+use super::app_router::{AppConfig, AppRouter, IDLE_LIMIT_HOURS, route_workspace};
 use super::format::Fmt;
 use super::prefs::{MemoryPrefs, Prefs};
 use super::records::{ListScope, SidebarItem};
 use super::seams::ModelContext;
-use super::testkit::{FakeITop, Harness, Setup, client, me, now, object, objects, ticket};
+use super::testkit::{FakeITop, Gate, Harness, Setup, client, me, now, object, objects, ticket};
 use crate::error::AppError;
 use crate::hub::{Hub, RecordingSink};
 use crate::native::fake::{Call, FakeNative};
@@ -255,6 +255,8 @@ struct App {
     prefs: Arc<MemoryPrefs>,
     itop: Arc<FakeITop>,
     stub: itop_kit::stub::StubServer,
+    /// Between the app and `stub`; open unless a test closes it.
+    gate: Arc<Gate>,
 }
 
 fn app_with(prefs: MemoryPrefs, secrets: MemorySecretStore) -> App {
@@ -263,7 +265,8 @@ fn app_with(prefs: MemoryPrefs, secrets: MemorySecretStore) -> App {
     let prefs = Arc::new(prefs);
     let secrets = Arc::new(secrets);
     let settings: Arc<dyn itop_kit::SettingsStore> = prefs.clone();
-    let transport = stub.transport();
+    let gate = Gate::new(stub.transport());
+    let transport: Arc<dyn itop_kit::Transport> = gate.clone();
     let service = SessionService::with_make_client(
         secrets.clone(),
         SessionSettings::new(settings),
@@ -288,6 +291,7 @@ fn app_with(prefs: MemoryPrefs, secrets: MemorySecretStore) -> App {
         prefs,
         itop,
         stub,
+        gate,
     }
 }
 
@@ -734,6 +738,203 @@ async fn idle_8_signing_in_again_starts_a_fresh_countdown() {
     settle().await;
     idle_for(&a, 11 * 60).await;
     assert_eq!(a.hub.get("session")["type"], "signedIn");
+}
+
+/// The Mac slept past the limit and you click before the 30 s check runs: you're signed out
+/// first, and what you did is answered as signed out.
+#[tokio::test(start_paused = true)]
+async fn idle_9_use_after_the_limit_signs_out_first() {
+    let a = app();
+    sign_in(&a).await;
+    a.native.advance(chrono::Duration::hours(IDLE_LIMIT_HOURS));
+    let r = a
+        .router
+        .dispatch("list:mine", json!({"type": "refresh"}))
+        .await;
+    assert_eq!(r, Err(AppError::not_signed_in()));
+    let s = a.hub.get("session");
+    assert_eq!(s["type"], "signedOut");
+    assert_eq!(
+        s["form"]["message"],
+        json!({"type": "notice", "text": IDLE_NOTICE})
+    );
+    assert_eq!(a.secrets.count(), 0);
+    let r = a
+        .router
+        .dispatch("session", json!({"type": "signIn", "password": "secret"}))
+        .await
+        .expect("ok");
+    settle().await;
+    assert_eq!(
+        r,
+        json!({"ok": true, "focus": null}),
+        "signing in still works"
+    );
+    assert_eq!(a.hub.get("session")["type"], "signedIn");
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_10_a_native_event_after_the_limit_signs_out_first() {
+    let a = app();
+    sign_in(&a).await;
+    a.native.advance(chrono::Duration::hours(IDLE_LIMIT_HOURS));
+    a.router.native_event(NativeEvent::PanelShown).await;
+    let s = a.hub.get("session");
+    assert_eq!(s["type"], "signedOut");
+    assert_eq!(s["form"]["message"]["text"], IDLE_NOTICE);
+}
+
+/// A click and the 30 s check at the same moment sign out once: the timer is saved once.
+#[tokio::test(start_paused = true)]
+async fn idle_11_use_and_the_check_together_sign_out_once() {
+    let a = app();
+    a.itop.can(
+        "Activity",
+        objects(vec![object("Activity", "40", json!({"obj_id": "601"}))]),
+    );
+    sign_in(&a).await;
+    a.router
+        .dispatch(
+            "timer",
+            json!({"type": "start", "ticketId": "UserRequest::601"}),
+        )
+        .await
+        .expect("ok");
+    a.native.advance(chrono::Duration::hours(IDLE_LIMIT_HOURS));
+    let (r, ()) = tokio::join!(
+        a.router.dispatch("list:mine", json!({"type": "refresh"})),
+        tokio::time::advance(std::time::Duration::from_secs(31)),
+    );
+    settle().await;
+    assert_eq!(r, Err(AppError::not_signed_in()));
+    let saves = a
+        .stub
+        .requests()
+        .iter()
+        .filter(|r| {
+            r.class().as_deref() == Some("TimeSpent")
+                && r.operation().as_deref() == Some("core/create")
+        })
+        .count();
+    assert_eq!(saves, 1);
+    let text = a.hub.get("session")["form"]["message"]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        text,
+        format!(
+            "{IDLE_NOTICE} Saved 4:00 to R-000601. It stopped at 4:00, like iTop's own stopwatch."
+        )
+    );
+}
+
+/// An entry that couldn't be saved survives signing out and is offered again at the next
+/// sign-in.
+#[tokio::test(start_paused = true)]
+async fn tmr_12_an_unsaved_entry_is_offered_after_signing_in_again() {
+    let a = app();
+    a.itop.can(
+        "Activity",
+        objects(vec![object("Activity", "40", json!({"obj_id": "601"}))]),
+    );
+    sign_in(&a).await;
+    a.router
+        .dispatch(
+            "timer",
+            json!({"type": "start", "ticketId": "UserRequest::601"}),
+        )
+        .await
+        .expect("ok");
+    a.native.advance(chrono::Duration::minutes(5));
+    *a.itop
+        .refuse_writes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some((100, "Nope".into()));
+    a.router
+        .dispatch("timer", json!({"type": "stop"}))
+        .await
+        .expect("ok");
+    assert_eq!(a.hub.get("timer")["notice"]["canRetry"], true);
+    a.router
+        .dispatch("session", json!({"type": "signOut"}))
+        .await
+        .expect("ok");
+    *a.itop
+        .refuse_writes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    a.router
+        .dispatch("session", json!({"type": "signIn", "password": "secret"}))
+        .await
+        .expect("ok");
+    settle().await;
+    assert_eq!(
+        a.hub.get("timer")["notice"],
+        json!({"text": "0:05 on R-000601 isn't saved to iTop yet.", "isError": true, "canRetry": true, "dismissLabel": "Discard this time"})
+    );
+    a.router
+        .dispatch("timer", json!({"type": "retry"}))
+        .await
+        .expect("ok");
+    settle().await;
+    assert_eq!(
+        a.hub.get("timer")["notice"]["text"],
+        "Saved 0:05 to R-000601."
+    );
+    use itop_kit::SettingsStore;
+    assert_eq!(
+        a.prefs.string("timer.unsaved"),
+        None,
+        "nothing left to save"
+    );
+}
+
+/// Sign-out while My tickets reloads: the reload's answer is dropped, so a ticket that left
+/// Assigned doesn't stop the timer (nothing is written, nothing posted to iTop).
+#[tokio::test(start_paused = true)]
+async fn auth_31_sign_out_cancels_a_reload_in_flight() {
+    let a = saved_app();
+    use itop_kit::SettingsStore;
+    let saved = r#"{"ticketClass":"UserRequest","ticketKey":"601","ref":"R-000601","title":"T","orgID":"4","start":785000000}"#;
+    a.prefs.set_string("timer.running", Some(saved));
+    a.itop.can(
+        "Activity",
+        objects(vec![object("Activity", "40", json!({"obj_id": "601"}))]),
+    );
+    a.router.native_event(NativeEvent::Launched).await;
+    settle().await;
+    assert_eq!(a.hub.get("session")["type"], "signedIn");
+    let persisted = a.prefs.string("timer.running");
+    a.itop.set("601", |t| t.status = "pending".into());
+    a.gate.close();
+    let router = a.router.clone();
+    let reload = tokio::spawn(async move {
+        router
+            .dispatch("list:mine", json!({"type": "refresh"}))
+            .await
+    });
+    settle().await;
+    let before = a.stub.requests().len();
+    a.router
+        .dispatch("session", json!({"type": "signOut"}))
+        .await
+        .expect("ok");
+    a.gate.open();
+    let _ = reload.await;
+    settle().await;
+    tokio::time::advance(std::time::Duration::from_secs(300)).await;
+    settle().await;
+    assert_eq!(
+        a.stub.requests().len(),
+        before,
+        "nothing sent after sign-out"
+    );
+    assert_eq!(
+        a.prefs.string("timer.running"),
+        persisted,
+        "the timer stays saved"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2837,6 +3038,222 @@ async fn tmr_11_12_failed_save_retry_and_discard() {
     assert_eq!(h.snap("timer")["notice"], Value::Null);
 }
 
+/// Two assigned tickets with an activity each, loaded.
+async fn two_timer_tickets() -> Harness {
+    let h = Harness::new(FakeITop::with(vec![
+        ticket("1", "assigned", "7"),
+        ticket("2", "assigned", "7"),
+    ]));
+    h.itop.can(
+        "Activity",
+        objects(vec![object("Activity", "40", json!({"obj_id": "1"}))]),
+    );
+    h.load().await;
+    h
+}
+
+fn refuse_writes(h: &Harness, refuse: bool) {
+    *h.itop
+        .refuse_writes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = refuse.then(|| (100, "Nope".to_owned()));
+}
+
+/// Runs a timer on `id` for `minutes` and stops it.
+async fn time(h: &Harness, id: &str, minutes: i64) {
+    send(h, "timer", json!({"type": "start", "ticketId": id}))
+        .await
+        .expect("ok");
+    h.native.advance(chrono::Duration::minutes(minutes));
+    send(h, "timer", json!({"type": "stop"})).await.expect("ok");
+}
+
+fn time_spent_saves(h: &Harness) -> Vec<Value> {
+    h.stub
+        .requests()
+        .iter()
+        .filter(|r| {
+            r.class().as_deref() == Some("TimeSpent")
+                && r.operation().as_deref() == Some("core/create")
+        })
+        .map(|r| r.json_data()["fields"]["duration"].clone())
+        .collect()
+}
+
+/// TMR-12: an entry that couldn't be saved stays until it's saved or discarded; starting and
+/// saving another timer doesn't lose it or hide its Retry.
+#[tokio::test(start_paused = true)]
+async fn tmr_12_a_failed_entry_outlives_the_next_timer() {
+    let h = two_timer_tickets().await;
+    refuse_writes(&h, true);
+    time(&h, "UserRequest::1", 5).await;
+    refuse_writes(&h, false);
+    send(
+        &h,
+        "timer",
+        json!({"type": "start", "ticketId": "UserRequest::2"}),
+    )
+    .await
+    .expect("ok");
+    assert_eq!(
+        h.snap("timer")["notice"],
+        json!({"text": "0:05 on R-000001 isn't saved to iTop yet.", "isError": true, "canRetry": true, "dismissLabel": "Discard this time"}),
+        "starting another timer keeps Retry"
+    );
+    h.native.advance(chrono::Duration::minutes(10));
+    send(&h, "timer", json!({"type": "stop"}))
+        .await
+        .expect("ok");
+    assert_eq!(
+        h.snap("timer")["notice"],
+        json!({"text": "Saved 0:10 to R-000002. 0:05 on R-000001 isn't saved to iTop yet.", "isError": true, "canRetry": true, "dismissLabel": "Discard this time"})
+    );
+    send(&h, "timer", json!({"type": "retry"}))
+        .await
+        .expect("ok");
+    assert_eq!(
+        h.snap("timer")["notice"],
+        json!({"text": "Saved 0:05 to R-000001.", "isError": false, "canRetry": false, "dismissLabel": "Dismiss"})
+    );
+    // The refused try, the second timer, then the retry.
+    assert_eq!(time_spent_saves(&h), vec!["300", "600", "300"]);
+}
+
+/// Retry saves every waiting entry; the notice counts them.
+#[tokio::test(start_paused = true)]
+async fn tmr_12_retry_saves_every_waiting_entry() {
+    let h = two_timer_tickets().await;
+    refuse_writes(&h, true);
+    time(&h, "UserRequest::1", 5).await;
+    time(&h, "UserRequest::2", 7).await;
+    assert_eq!(
+        h.snap("timer")["notice"]["text"],
+        "Couldn't save 0:07 to R-000002. iTop returned error 100: Nope. 2 timer entries aren't saved to iTop yet."
+    );
+    refuse_writes(&h, false);
+    send(&h, "timer", json!({"type": "retry"}))
+        .await
+        .expect("ok");
+    assert_eq!(
+        h.snap("timer")["notice"]["text"],
+        "Saved 2 timer entries: 0:05 to R-000001, 0:07 to R-000002."
+    );
+    assert_eq!(h.snap("timer")["notice"]["canRetry"], false);
+    assert_eq!(h.prefs.string_value("timer.unsaved"), None);
+}
+
+/// Waiting entries are kept in the settings, so they survive signing out and quitting; the same
+/// user on the same server gets them back.
+#[tokio::test(start_paused = true)]
+async fn tmr_12_waiting_entries_are_saved_for_the_next_sign_in() {
+    let h = two_timer_tickets().await;
+    refuse_writes(&h, true);
+    time(&h, "UserRequest::1", 5).await;
+    let unsaved = h.prefs.string_value("timer.unsaved").expect("kept");
+    let prefs = MemoryPrefs::new();
+    itop_kit::SettingsStore::set_string(&prefs, "timer.unsaved", Some(&unsaved));
+    let again = Harness::with(
+        FakeITop::default(),
+        Setup {
+            prefs,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(
+        again.snap("timer")["notice"]["text"],
+        "0:05 on R-000001 isn't saved to iTop yet."
+    );
+    let prefs = MemoryPrefs::new();
+    itop_kit::SettingsStore::set_string(&prefs, "timer.unsaved", Some(&unsaved));
+    let other = Harness::with(
+        FakeITop::default(),
+        Setup {
+            prefs,
+            user: itop_kit::CurrentUser {
+                user_id: "2".into(),
+                ..me()
+            },
+            ..Setup::default()
+        },
+    );
+    assert_eq!(
+        other.snap("timer")["notice"],
+        Value::Null,
+        "someone else's entries"
+    );
+    send(&other, "timer", json!({"type": "clearNotice"}))
+        .await
+        .expect("ok");
+    assert_eq!(
+        other.prefs.string_value("timer.unsaved").as_deref(),
+        Some(unsaved.as_str()),
+        "left for their owner"
+    );
+}
+
+/// Signing out stops a running timer; whether it stays running depends on that stop, not on
+/// an earlier entry that's still waiting.
+#[tokio::test(start_paused = true)]
+async fn tmr_12_sign_out_goes_by_its_own_stop() {
+    let h = two_timer_tickets().await;
+    refuse_writes(&h, true);
+    time(&h, "UserRequest::1", 5).await;
+    refuse_writes(&h, false);
+    send(
+        &h,
+        "timer",
+        json!({"type": "start", "ticketId": "UserRequest::2"}),
+    )
+    .await
+    .expect("ok");
+    h.native.advance(chrono::Duration::minutes(10));
+    assert_eq!(
+        h.ws.timer_stop_for_sign_out().await.as_deref(),
+        Some("Saved 0:10 to R-000002.")
+    );
+    assert_eq!(h.snap("timer")["running"], Value::Null, "not started again");
+    assert_eq!(h.prefs.string_value("timer.running"), None);
+    assert!(
+        h.prefs
+            .string_value("timer.unsaved")
+            .is_some_and(|u| u.contains("\"ticketKey\":\"1\"")),
+        "the earlier entry still waits"
+    );
+    send(
+        &h,
+        "timer",
+        json!({"type": "start", "ticketId": "UserRequest::2"}),
+    )
+    .await
+    .expect("ok");
+    h.native.advance(chrono::Duration::seconds(30));
+    assert_eq!(
+        h.ws.timer_stop_for_sign_out().await.as_deref(),
+        Some("The timer on R-000002 ran under a minute, so nothing was saved.")
+    );
+    assert_eq!(h.snap("timer")["running"], Value::Null);
+    send(
+        &h,
+        "timer",
+        json!({"type": "start", "ticketId": "UserRequest::2"}),
+    )
+    .await
+    .expect("ok");
+    h.native.advance(chrono::Duration::minutes(3));
+    refuse_writes(&h, true);
+    assert_eq!(
+        h.ws.timer_stop_for_sign_out().await.as_deref(),
+        Some("Your timer on R-000002 is still running.")
+    );
+    assert_eq!(h.snap("timer")["running"]["ref"], "R-000002");
+    assert!(h.prefs.string_value("timer.running").is_some());
+    let unsaved = h.prefs.string_value("timer.unsaved").unwrap_or_default();
+    assert!(
+        unsaved.contains("\"ticketKey\":\"1\"") && !unsaved.contains("\"ticketKey\":\"2\""),
+        "the running timer isn't also queued: {unsaved}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn tmr_14_left_assigned_stops_on_the_next_my_tickets_reload() {
     let h = Harness::new(FakeITop::with(vec![ticket("1", "assigned", "7")]));
@@ -2926,6 +3343,157 @@ async fn tmr_6_the_saved_timer_comes_back() {
         h.snap("timer")["running"]["startedAt"],
         "2025-11-16T15:33:20Z"
     );
+    let saved: Value =
+        serde_json::from_str(&h.prefs.string_value("timer.running").unwrap_or_default())
+            .unwrap_or_default();
+    assert_eq!(
+        (&saved["userId"], &saved["server"], &saved["start"]),
+        (
+            &json!("1"),
+            &json!("https://itop.example.com"),
+            &json!(785000000)
+        ),
+        "a timer without an owner is adopted, still in the Swift app's form"
+    );
+}
+
+/// TMR-6: a saved timer belongs to the user and server that started it; anyone else signing in
+/// leaves it alone, so its owner still finds it.
+#[tokio::test(start_paused = true)]
+async fn tmr_6_someone_elses_timer_is_left_for_them() {
+    let theirs = r#"{"ticketClass":"UserRequest","ticketKey":"9","ref":"R-000009","title":"T","orgID":"4","start":785000000,"userId":"2","server":"https://itop.example.com"}"#;
+    let prefs = MemoryPrefs::new();
+    itop_kit::SettingsStore::set_string(&prefs, "timer.running", Some(theirs));
+    let h = Harness::with(
+        FakeITop::with(vec![ticket("1", "assigned", "7")]),
+        Setup {
+            prefs,
+            ..Setup::default()
+        },
+    );
+    h.load().await;
+    assert_eq!(h.snap("timer")["running"], Value::Null);
+    send(
+        &h,
+        "timer",
+        json!({"type": "start", "ticketId": "UserRequest::1"}),
+    )
+    .await
+    .expect("ok");
+    assert_eq!(
+        h.prefs.string_value("timer.running").as_deref(),
+        Some(theirs),
+        "not overwritten"
+    );
+    let unsaved = h.prefs.string_value("timer.unsaved").expect("mine");
+    let owner_of = |user_id: &str, unsaved: &str| {
+        let prefs = MemoryPrefs::new();
+        itop_kit::SettingsStore::set_string(&prefs, "timer.running", Some(theirs));
+        itop_kit::SettingsStore::set_string(&prefs, "timer.unsaved", Some(unsaved));
+        Harness::with(
+            FakeITop::default(),
+            Setup {
+                prefs,
+                user: itop_kit::CurrentUser {
+                    user_id: user_id.into(),
+                    ..me()
+                },
+                ..Setup::default()
+            },
+        )
+    };
+    assert_eq!(
+        owner_of("1", &unsaved).snap("timer")["running"]["ref"],
+        "R-000001"
+    );
+    assert_eq!(
+        owner_of("2", &unsaved).snap("timer")["running"]["ref"],
+        "R-000009"
+    );
+    send(&h, "timer", json!({"type": "stop"}))
+        .await
+        .expect("ok");
+    assert_eq!(h.prefs.string_value("timer.unsaved"), None);
+    assert_eq!(
+        h.prefs.string_value("timer.running").as_deref(),
+        Some(theirs)
+    );
+}
+
+/// The same user on another server is someone else too.
+#[tokio::test(start_paused = true)]
+async fn tmr_6_a_timer_from_another_server_is_left_alone() {
+    let other = r#"{"ticketClass":"UserRequest","ticketKey":"9","ref":"R-000009","title":"T","orgID":"4","start":785000000,"userId":"1","server":"https://other.example.com"}"#;
+    let prefs = MemoryPrefs::new();
+    itop_kit::SettingsStore::set_string(&prefs, "timer.running", Some(other));
+    let h = Harness::with(
+        FakeITop::default(),
+        Setup {
+            prefs,
+            ..Setup::default()
+        },
+    );
+    assert_eq!(h.snap("timer")["running"], Value::Null);
+    assert_eq!(
+        h.prefs.string_value("timer.running").as_deref(),
+        Some(other)
+    );
+}
+
+/// Sign-out (`Workspace::stop`) cancels every task the workspace started, including a reload
+/// still waiting for iTop: its answer doesn't stop the timer or send anything.
+#[tokio::test(start_paused = true)]
+async fn auth_31_stop_cancels_the_section_reload() {
+    let prefs = MemoryPrefs::new();
+    itop_kit::SettingsStore::set_string(
+        &prefs,
+        "timer.running",
+        Some(
+            r#"{"ticketClass":"UserRequest","ticketKey":"1","ref":"R-000001","title":"T","orgID":"4","start":785000000}"#,
+        ),
+    );
+    let h = Harness::with(
+        FakeITop::with(vec![ticket("1", "pending", "7")]),
+        Setup {
+            prefs,
+            ..Setup::default()
+        },
+    );
+    h.itop.can(
+        "Activity",
+        objects(vec![object("Activity", "40", json!({"obj_id": "1"}))]),
+    );
+    let persisted = h.prefs.string_value("timer.running");
+    assert!(persisted.is_some());
+    h.gate.close();
+    h.ws.section_appeared(SidebarItem::MyTickets);
+    h.settle().await;
+    let before = h.stub.requests().len();
+    assert!(before > 0, "the reload is in flight");
+    h.ws.stop();
+    h.gate.open();
+    h.settle().await;
+    tokio::time::advance(Duration::from_secs(300)).await;
+    h.settle().await;
+    assert_eq!(h.stub.requests().len(), before, "nothing sent after stop");
+    assert_eq!(h.prefs.string_value("timer.running"), persisted);
+}
+
+/// Tasks the workspace spawns are aborted by `stop`.
+#[tokio::test(start_paused = true)]
+async fn auth_31_stop_aborts_spawned_tasks() {
+    let h = Harness::new(FakeITop::default());
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = ran.clone();
+    h.ws.spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    h.settle().await;
+    h.ws.stop();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    h.settle().await;
+    assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
 }
 
 // =============================================================================================

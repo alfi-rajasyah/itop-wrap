@@ -389,15 +389,17 @@ impl Workspace {
                 ws.lock().lists[scope.index()].phase,
                 super::list::Phase::Loaded
             );
-            if !loaded {
-                let _ = tokio::spawn(ws.list_refresh(scope)).await;
+            if !loaded && let Some(reload) = ws.spawn_joined(ws.list_refresh(scope)) {
+                let _ = reload.await;
             }
             if scope != ListScope::Team {
                 return;
             }
             loop {
                 tokio::time::sleep(Duration::from_secs(120)).await;
-                let _ = tokio::spawn(ws.list_refresh(scope)).await;
+                if let Some(reload) = ws.spawn_joined(ws.list_refresh(scope)) {
+                    let _ = reload.await;
+                }
             }
         });
         if scope == ListScope::Team

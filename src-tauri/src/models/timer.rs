@@ -1,5 +1,6 @@
 //! Port of `TimerModel.swift`: the one timer (TMR-*). Starting another stops and saves the first;
-//! a ticket that leaves Assigned stops it; it survives quitting (`timer.running`).
+//! a ticket that leaves Assigned stops it; it survives quitting (`timer.running`), and so do
+//! stops that couldn't be saved (`timer.unsaved`, see [`super::timer_records`]).
 
 use std::collections::HashMap;
 
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::records::{rfc3339, with_period};
+use super::timer_records::FailedStop;
 use super::workspace::{State, Workspace};
 use crate::error::AppError;
 
@@ -30,19 +32,58 @@ pub struct TimerState {
     pub web_stopwatches: HashMap<String, DateTime<Utc>>,
     pub notice: Option<TimerNoticeState>,
     pub saving: bool,
-    pub failed: Option<(TimerEntry, KitTicket)>,
+    /// Stops that couldn't be saved, oldest first, until they're saved or discarded (TMR-12).
+    /// Kept in the settings too, so signing out or quitting doesn't lose them.
+    pub failed: Vec<FailedStop>,
+}
+
+/// What a stop did (`Workspace::timer_stop_outcome`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    /// No timer was running (or the workspace has stopped).
+    NotRunning,
+    /// Under a minute: nothing to save.
+    TooShort,
+    Saved,
+    /// Kept in `failed` to retry.
+    Failed,
 }
 
 impl TimerState {
-    pub fn new(running: Option<RunningTimer>) -> Self {
+    pub fn new(running: Option<RunningTimer>, failed: Vec<FailedStop>) -> Self {
         TimerState {
             running,
             totals: HashMap::new(),
             web_stopwatches: HashMap::new(),
             notice: None,
             saving: false,
-            failed: None,
+            failed,
         }
+    }
+
+    /// The notice to show: while stops wait to be saved it says so and offers Retry, whatever
+    /// else it says (TMR-12).
+    fn shown_notice(&self) -> Option<TimerNoticeState> {
+        let waiting = match self.failed.as_slice() {
+            [] => return self.notice.clone(),
+            [one] => format!(
+                "{} on {} isn't saved to iTop yet.",
+                TimeFormat::clock(one.entry.duration),
+                one.timer.r#ref
+            ),
+            many => format!("{} timer entries aren't saved to iTop yet.", many.len()),
+        };
+        let text = match &self.notice {
+            // A failure's own text already names the one entry.
+            Some(n) if n.can_retry && self.failed.len() == 1 => n.text.clone(),
+            Some(n) => format!("{} {waiting}", n.text),
+            None => waiting,
+        };
+        Some(TimerNoticeState {
+            text,
+            is_error: true,
+            can_retry: true,
+        })
     }
 
     /// Only tickets assigned to you and in the Assigned state get a start button (TMR-2).
@@ -150,7 +191,7 @@ impl Workspace {
                 }
             }),
             saving: t.saving,
-            notice: t.notice.as_ref().map(|n| TimerNotice {
+            notice: t.shown_notice().map(|n| TimerNotice {
                 text: n.text.clone(),
                 is_error: n.is_error,
                 can_retry: n.can_retry,
@@ -197,8 +238,9 @@ impl Workspace {
                 {
                     let mut st = self.lock();
                     st.timer.notice = None;
-                    st.timer.failed = None;
+                    st.timer.failed.clear();
                 }
+                self.0.timer_store.save_failed(&[]);
                 self.publish();
             }
         }
@@ -225,7 +267,11 @@ impl Workspace {
             }
         }
         // Don't count twice: a web stopwatch of yours on this ticket wins.
-        if let Ok(Some(since)) = self.0.tracking.running_stopwatch(t, self.me()).await {
+        let web = self.0.tracking.running_stopwatch(t, self.me()).await;
+        if self.stopped() {
+            return;
+        }
+        if let Ok(Some(since)) = web {
             let now = self.now();
             {
                 let mut st = self.lock();
@@ -250,10 +296,13 @@ impl Workspace {
         };
         if another {
             self.timer_stop(None).await;
+            if self.stopped() {
+                return;
+            }
         }
         self.trace(|| format!("timer: started on {}", t.id()));
         let running = RunningTimer::new(t, self.now());
-        self.0.timer_store.save(Some(&running));
+        self.0.timer_store.save_running(Some(&running));
         {
             let mut st = self.lock();
             st.timer.running = Some(running);
@@ -263,17 +312,26 @@ impl Workspace {
     }
 
     /// `stop(because:)`: stops and saves; `reason` explains a stop you didn't ask for (TMR-7, TMR-13).
+    /// A stopped workspace (signed out) leaves the timer running and saved (AUTH-31).
     pub(crate) async fn timer_stop(&self, reason: Option<&str>) {
+        self.timer_stop_outcome(reason).await;
+    }
+
+    /// [`Workspace::timer_stop`], telling what became of the stop.
+    async fn timer_stop_outcome(&self, reason: Option<&str>) -> StopOutcome {
+        if self.stopped() {
+            return StopOutcome::NotRunning;
+        }
         let now = self.now();
         let (timer, entry) = {
             let mut st = self.lock();
             let Some(timer) = st.timer.running.take() else {
-                return;
+                return StopOutcome::NotRunning;
             };
             let entry = TimerEntry::stop(&timer, now);
             (timer, entry)
         };
-        self.0.timer_store.save(None);
+        self.0.timer_store.save_running(None);
         self.trace(|| {
             format!(
                 "timer: stopped on {}, {} s",
@@ -292,48 +350,85 @@ impl Workspace {
                 can_retry: false,
             });
             self.publish();
-            return;
+            return StopOutcome::TooShort;
         }
         self.publish();
-        self.timer_save(entry, ticket_for(&timer), &prefix).await;
+        if self.timer_save(FailedStop { timer, entry }, &prefix).await {
+            StopOutcome::Saved
+        } else {
+            StopOutcome::Failed
+        }
     }
 
     /// Before signing out after 12 hours without use (docs/memory-only-password.md): stops and
-    /// saves a running timer while the password is still known. If the save fails, the timer is
-    /// put back, running and remembered, so no time is lost. Returns what to add to the sign-in
-    /// notice, if anything.
+    /// saves a running timer while the password is still known. If this stop's save fails, the
+    /// timer is put back, running and remembered (and not also kept to retry), so no time is
+    /// lost. Returns what to add to the sign-in notice, if anything. Stops still waiting from
+    /// before stay in the settings for the next sign-in.
     pub(crate) async fn timer_stop_for_sign_out(&self) -> Option<String> {
         let timer = self.lock().timer.running.clone()?;
-        self.timer_stop(None).await;
-        let mut st = self.lock();
-        if st.timer.failed.take().is_some() {
-            st.timer.notice = None;
-            st.timer.running = Some(timer.clone());
-            drop(st);
-            self.0.timer_store.save(Some(&timer));
-            return Some(format!("Your timer on {} is still running.", timer.r#ref));
+        match self.timer_stop_outcome(None).await {
+            StopOutcome::NotRunning => None,
+            StopOutcome::Failed => {
+                let failed = {
+                    let mut st = self.lock();
+                    st.timer.failed.retain(|f| f.timer != timer);
+                    st.timer.notice = None;
+                    st.timer.running = Some(timer.clone());
+                    st.timer.failed.clone()
+                };
+                self.0.timer_store.save_failed(&failed);
+                self.0.timer_store.save_running(Some(&timer));
+                Some(format!("Your timer on {} is still running.", timer.r#ref))
+            }
+            StopOutcome::TooShort | StopOutcome::Saved => {
+                self.lock().timer.notice.take().map(|n| n.text)
+            }
         }
-        st.timer.notice.take().map(|n| n.text)
     }
 
-    /// `retry()` (TMR-12).
+    /// `retry()` (TMR-12): saves every stop that's waiting, oldest first.
     pub(crate) async fn timer_retry(&self) {
         let failed = self.lock().timer.failed.clone();
-        if let Some((entry, ticket)) = failed {
-            self.timer_save(entry, ticket, "").await;
+        let mut saved = Vec::new();
+        for stop in &failed {
+            if self.stopped() {
+                return;
+            }
+            if self.timer_save(stop.clone(), "").await {
+                saved.push(format!(
+                    "{} to {}",
+                    TimeFormat::clock(stop.entry.duration),
+                    stop.timer.r#ref
+                ));
+            }
+        }
+        if saved.len() > 1 && saved.len() == failed.len() {
+            self.lock().timer.notice = Some(TimerNoticeState {
+                text: format!("Saved {} timer entries: {}.", saved.len(), saved.join(", ")),
+                is_error: false,
+                can_retry: false,
+            });
+            self.publish();
         }
     }
 
-    async fn timer_save(&self, entry: TimerEntry, ticket: KitTicket, prefix: &str) {
+    /// Saves one stop to iTop. Saved, only that stop leaves the waiting ones; not saved, it joins
+    /// them. The settings follow either way, even if you signed out meanwhile: the save was
+    /// already sent, and what became of it is the owner's to keep. Returns whether it was saved.
+    async fn timer_save(&self, stop: FailedStop, prefix: &str) -> bool {
         self.lock().timer.saving = true;
         self.publish();
-        let result = self.0.tracking.save(&entry, &ticket, self.me()).await;
-        {
+        let ticket = ticket_for(&stop.timer);
+        let result = self.0.tracking.save(&stop.entry, &ticket, self.me()).await;
+        let ok = result.is_ok();
+        let failed = {
             let mut st = self.lock();
             let timer = &mut st.timer;
+            let entry = &stop.entry;
             match result {
                 Ok(()) => {
-                    timer.failed = None;
+                    timer.failed.retain(|f| f != &stop);
                     *timer.totals.entry(ticket.id()).or_insert(0) += entry.duration;
                     let cap = if entry.capped {
                         format!(
@@ -364,12 +459,17 @@ impl Workspace {
                         is_error: true,
                         can_retry: true,
                     });
-                    timer.failed = Some((entry, ticket));
+                    if !timer.failed.contains(&stop) {
+                        timer.failed.push(stop.clone());
+                    }
                 }
             }
             timer.saving = false;
-        }
+            timer.failed.clone()
+        };
+        self.0.timer_store.save_failed(&failed);
         self.publish();
+        ok
     }
 
     /// `myTicketsChanged(_:)`: after My tickets reloads, a running ticket that's no longer

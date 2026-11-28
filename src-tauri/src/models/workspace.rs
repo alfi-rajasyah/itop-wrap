@@ -16,9 +16,9 @@ use chrono::{DateTime, Utc};
 use itop_kit::{
     CurrentUser, ITopError, InlineImageError, InlineImageLoader, MenuBarStatus, ServiceCatalog,
     TeamDirectory, Ticket as KitTicket, TicketScope, TicketService, TicketWrites, TimeTracking,
-    TimerStore, WriteError,
+    WriteError,
 };
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
 use super::cmdb::CmdbModel;
 use super::detail::DetailState;
@@ -35,6 +35,7 @@ use super::seams::{ModelContext, WorkspaceLink};
 use super::sheets::{AssignState, PendingState, ResolveState};
 use super::shell::ShellState;
 use super::timer::TimerState;
+use super::timer_records::{Owner, TimerRecords};
 
 pub(crate) type BoxFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
@@ -94,6 +95,8 @@ pub(crate) struct Tasks {
     pub update_loop: Option<AbortHandle>,
     pub lookup: [Option<AbortHandle>; 2],
     pub detail_load: [Option<AbortHandle>; 2],
+    /// Every task [`Workspace::spawn`] started (finished ones are dropped as new ones come).
+    pub spawned: Vec<AbortHandle>,
 }
 
 pub(crate) struct Inner {
@@ -109,7 +112,8 @@ pub(crate) struct Inner {
     pub images: InlineImageLoader,
     pub directory: TeamDirectory,
     pub catalog: ServiceCatalog,
-    pub timer_store: TimerStore,
+    /// The running timer and unsaved stops in the settings, as this user on this server.
+    pub timer_store: TimerRecords,
     pub state: Mutex<State>,
     pub tasks: Mutex<Tasks>,
     /// Held across building and publishing snapshots, so two tasks can't publish out of order
@@ -161,7 +165,14 @@ impl Workspace {
             host.to_owned()
         };
         let settings: Arc<dyn itop_kit::SettingsStore> = prefs.clone();
-        let timer_store = TimerStore::new(settings);
+        let timer_store = TimerRecords::new(
+            settings,
+            Owner {
+                user_id: ctx.session.user.user_id.clone(),
+                server: client.server.base_url().to_owned(),
+            },
+        );
+        let (running, failed) = timer_store.load();
         let now = ctx.native.now();
         let state = State {
             options: OptionsState::load(prefs.as_ref()),
@@ -174,7 +185,7 @@ impl Workspace {
             assign: Default::default(),
             pending: Default::default(),
             resolve: Default::default(),
-            timer: TimerState::new(timer_store.load()),
+            timer: TimerState::new(running, failed),
             menubar: MenuState::default(),
             update: Default::default(),
             clock: now,
@@ -259,15 +270,32 @@ impl Workspace {
         }
     }
 
-    /// Runs `f` as a task of this workspace; nothing runs once the workspace stopped.
+    /// Runs `f` as a task of this workspace; nothing runs once the workspace stopped, and
+    /// [`Workspace::stop`] aborts it.
     pub(crate) fn spawn<F>(&self, f: F) -> AbortHandle
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        if self.stopped() {
-            return tokio::spawn(async {}).abort_handle();
+        match self.spawn_joined(f) {
+            Some(task) => task.abort_handle(),
+            None => tokio::spawn(async {}).abort_handle(),
         }
-        tokio::spawn(f).abort_handle()
+    }
+
+    /// [`Workspace::spawn`] for a caller that waits for the task; `None` once stopped.
+    pub(crate) fn spawn_joined<F>(&self, f: F) -> Option<JoinHandle<()>>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let mut tasks = self.tasks();
+        // Checked with `tasks` held: `stop` closes the hub first, then aborts what's listed.
+        if self.stopped() {
+            return None;
+        }
+        tasks.spawned.retain(|h| !h.is_finished());
+        let task = tokio::spawn(f);
+        tasks.spawned.push(task.abort_handle());
+        Some(task)
     }
 
     /// Whether [`Workspace::stop`] ran (sign-out or another user): tasks still in flight must
@@ -361,7 +389,7 @@ impl Workspace {
             tasks.detail_load[0].take(),
             tasks.detail_load[1].take(),
         ];
-        for h in handles.into_iter().flatten() {
+        for h in handles.into_iter().flatten().chain(tasks.spawned.drain(..)) {
             h.abort();
         }
         drop(tasks);

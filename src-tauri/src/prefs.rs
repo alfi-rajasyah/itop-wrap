@@ -16,7 +16,8 @@
 //! | `update.autoCheck` | bool | automatic update checks; default true (iTop Wrap addition) | — |
 //! | `update.lastCheck` | integer | Unix seconds of the last completed update check | — |
 //! | `update.dismissed` | string | the release version whose sidebar notice was dismissed | — |
-//! | `timer.running` | data | UTF-8 JSON `{ticketClass, ticketKey, ref, title, orgID, start}`, `start` = seconds since 2001-01-01 UTC; removed when the timer stops. Write it with [`Prefs::set_data`] so the Swift app can read it back | PERS-7 |
+//! | `timer.running` | data | UTF-8 JSON `{ticketClass, ticketKey, ref, title, orgID, start, userId, server}`, `start` = seconds since 2001-01-01 UTC, `userId`/`server` the owner (missing in older records, which whoever signs in adopts); removed when its owner's timer stops. Write it with [`Prefs::set_data`] so the Swift app can read it back | PERS-7 |
+//! | `timer.unsaved` | string | JSON list, one item per owner `{userId, server, running?, failed?}`: their running timer while `timer.running` holds someone else's, and stops not yet saved to iTop (`models::timer_records`, iTop Wrap addition) | TMR-12 |
 //!
 //! Standard domain only ([`Prefs::standard`], even with the debug switch):
 //!
@@ -55,6 +56,7 @@ pub mod keys {
     pub const LIST_SORT: &str = "list.sort";
     pub const LIST_PAGE_SIZE: &str = "list.pageSize";
     pub const TIMER_RUNNING: &str = "timer.running";
+    pub const TIMER_UNSAVED: &str = crate::models::timer_records::UNSAVED_KEY;
     pub const NEW_TICKET_ASSIGN_TO_ME: &str = "newTicket.assignToMe";
     /// Settings (iTop Wrap addition): default true.
     pub const SHOW_IN_DOCK: &str = "app.showInDock";
