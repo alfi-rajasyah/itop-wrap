@@ -176,7 +176,7 @@ impl Workspace {
             resolve: Default::default(),
             timer: TimerState::new(timer_store.load()),
             menubar: MenuState::default(),
-            update: Default::default(),
+            update: super::update::UpdateState::load(prefs.as_ref()),
             clock: now,
             tray: None,
             next_instance: 1,

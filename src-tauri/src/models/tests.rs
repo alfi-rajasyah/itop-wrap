@@ -3719,6 +3719,39 @@ async fn update_auto_check_switch_is_remembered() {
     assert_eq!(h.prefs.bool(super::update::keys::AUTO_CHECK), Some(false));
 }
 
+/// Not a Swift test: the update settings are read once, when the workspace is made, and the
+/// snapshot follows them from then on without reading the settings store on every publish.
+#[tokio::test(start_paused = true)]
+async fn update_settings_saved_earlier_are_read_once_at_start() {
+    use itop_kit::SettingsStore;
+    let newer = next_major();
+    let prefs = MemoryPrefs::new();
+    prefs.set_bool(super::update::keys::AUTO_CHECK, false);
+    prefs.set_string(super::update::keys::DISMISSED, Some(&newer));
+    let h = Harness::with(
+        FakeITop::default(),
+        Setup {
+            prefs,
+            ..Setup::default()
+        },
+    );
+    h.ws.set_release_feed(Arc::new(FakeFeed(Ok(format!("v{newer}")))));
+    assert_eq!(h.snap("update")["autoCheck"], false);
+    h.ws.update_check(false).await;
+    assert_eq!(
+        h.hub.get("update")["notice"],
+        Value::Null,
+        "dismissed before"
+    );
+    // Written behind the model's back: not what the model reads.
+    h.prefs.set_bool(super::update::keys::AUTO_CHECK, true);
+    assert_eq!(h.snap("update")["autoCheck"], false);
+    send(&h, "update", json!({"type": "setAutoCheck", "on": true}))
+        .await
+        .expect("ok");
+    assert_eq!(h.hub.get("update")["autoCheck"], true);
+}
+
 #[tokio::test(start_paused = true)]
 async fn menu_check_for_updates_runs_a_manual_check() {
     let h = update_harness(Ok(format!("v{}", super::update::CURRENT)));
