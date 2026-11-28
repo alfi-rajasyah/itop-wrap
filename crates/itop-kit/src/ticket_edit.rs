@@ -50,6 +50,10 @@ impl TicketWrites {
 
     /// Reads the ticket's editable fields fresh from iTop.
     pub async fn editable(&self, ticket: &Ticket) -> Result<EditableTicket, WriteError> {
+        // Only a plain id goes into the OQL, as in `assign_to_me`.
+        if !Self::is_id(&ticket.key) {
+            return Err(Failure::InvalidChoice.into());
+        }
         let cls = ticket.ticket_class.raw_value();
         let response = self
             .client

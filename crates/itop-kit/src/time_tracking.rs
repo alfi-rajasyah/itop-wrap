@@ -350,7 +350,12 @@ impl TimeTracking {
         ticket: &Ticket,
         me: &CurrentUser,
     ) -> Result<Option<DateTime<Utc>>, ITopError> {
-        let Some(activity) = self.activity_id(ticket).await? else {
+        // The Activity key comes from the server: only a plain id goes into the next query.
+        let Some(activity) = self
+            .activity_id(ticket)
+            .await?
+            .filter(|a| TicketWrites::is_id(a))
+        else {
             return Ok(None);
         };
         if !TicketWrites::is_id(&me.user_id) {

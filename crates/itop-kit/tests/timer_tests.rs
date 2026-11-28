@@ -419,6 +419,25 @@ mod stopwatch_tests {
         );
     }
 
+    /// Not a Swift test: an Activity key that isn't a plain number never reaches the next query
+    #[tokio::test]
+    async fn odd_activity_key_is_not_queried() {
+        let stub = StubServer::with_handler(|r| match r.class().as_deref() {
+            Some("Activity") => found("Activity", &[("1 OR 1=1", &[("obj_id", "7")])]),
+            _ => found(
+                "TimeSpent",
+                &[("1", &[("start_date", "2026-11-11 09:30:00")])],
+            ),
+        });
+        assert_eq!(
+            TimeTracking::new(client(&stub, None))
+                .running_stopwatch(&ticket(), &me())
+                .await,
+            Ok(None)
+        );
+        assert_eq!(stub.requests().len(), 1, "only the Activity lookup");
+    }
+
     /// Totals for a list come from two queries per ticket class, summed per ticket
     #[tokio::test]
     async fn totals() {
