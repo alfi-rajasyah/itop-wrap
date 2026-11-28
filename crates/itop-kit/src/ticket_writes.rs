@@ -195,13 +195,15 @@ impl TicketWrites {
             .await?;
         let mut current = ticket.clone();
         if let Some(object) = latest.objects().first() {
-            // Only a string agent id counts, as in Swift (`stringValue ?? "0"`).
-            let agent = object
-                .fields
-                .get("agent_id")
-                .and_then(JsonValue::string_value)
-                .unwrap_or("0")
-                .to_string();
+            // iTop Wrap change: a string or a number counts, as in `Ticket::from_object`. Swift
+            // read only a string (`stringValue ?? "0"`), so a numeric id skipped this check.
+            let agent = match object.fields.get("agent_id") {
+                Some(JsonValue::String(s)) => s.clone(),
+                Some(other) => other
+                    .int_value()
+                    .map_or_else(|| "0".to_string(), |n| n.to_string()),
+                None => "0".to_string(),
+            };
             if agent != "0" && !agent.is_empty() && agent != me.contact_id {
                 return Err(Failure::AlreadyTaken {
                     by: object

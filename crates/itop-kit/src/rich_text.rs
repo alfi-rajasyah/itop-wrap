@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use url::Url;
 
-use crate::case_log::{HtmlText, SCRIPT_STYLE, regex, replace_all};
+use crate::case_log::{COMMENT, HtmlText, SCRIPT_STYLE, regex, replace_all, tag_rest};
 use crate::client::ITopClient;
 use crate::error::{ITopError, is_swift_whitespace};
 use crate::json::{JsonValue, swift_int};
@@ -162,7 +162,8 @@ struct Icon {
 impl RichText {
     /// `base` is the server's base URL (`ServerAddress::base_url`).
     pub fn parse(html: &str, base: &str) -> Vec<RichBlock> {
-        let source = replace_all(regex!(SCRIPT_STYLE), html, "");
+        let source = replace_all(regex!(COMMENT), html, "");
+        let source = replace_all(regex!(SCRIPT_STYLE), &source, "");
 
         let mut blocks: Vec<RichBlock> = Vec::new();
         let mut buffer = String::new();
@@ -184,7 +185,7 @@ impl RichText {
             }
         }
 
-        let Some(tokens) = regex!(r"<[^>]*>|[^<]+") else {
+        let Some(tokens) = regex!(concat!("<", tag_rest!(), r"|[^<]+")) else {
             return blocks;
         };
         let tag_name = regex!(r"^<\s*/?\s*([a-z0-9]+)");
@@ -204,7 +205,8 @@ impl RichText {
             let closing = tag.starts_with("</");
             match name {
                 "img" => {
-                    if let Some(url) = outside_image(piece, base) {
+                    let attrs = Attributes::parse(piece);
+                    if let Some(url) = outside_image(&attrs, base) {
                         // From another host: stays in the line, never loaded (icon, or a host chip).
                         if in_link {
                             buffer.push(END);
@@ -212,12 +214,12 @@ impl RichText {
                         }
                         icons.push(Icon {
                             url,
-                            small: is_small(piece),
+                            small: is_small(&attrs),
                         });
                         buffer.push(ICON_MARK);
                         buffer.push_str(&(icons.len() - 1).to_string());
                         buffer.push(MID);
-                    } else if let Some(image) = image(piece, base) {
+                    } else if let Some(image) = image(&attrs, base) {
                         if in_link {
                             buffer.push(END);
                             in_link = false;
@@ -242,7 +244,7 @@ impl RichText {
                             buffer.push(END);
                             in_link = false;
                         }
-                    } else if let Some(url) = link(piece, base) {
+                    } else if let Some(url) = link(&Attributes::parse(piece), base) {
                         if in_link {
                             buffer.push(END);
                         }
@@ -337,41 +339,96 @@ fn runs(text: &str, links: &[String], icons: &[Icon]) -> Vec<RichRun> {
     out
 }
 
-/// The attribute patterns, one per name the parser reads (the `regex` crate compiles each once).
-fn attribute_regex(name: &str) -> Option<&'static regex::Regex> {
-    macro_rules! attr {
-        ($name:literal) => {
-            regex!(concat!(r"(?i)\b", $name, r#"\s*=\s*("([^"]*)"|'([^']*)')"#))
-        };
-    }
-    match name {
-        "src" => attr!("src"),
-        "href" => attr!("href"),
-        "data-img-id" => attr!("data-img-id"),
-        "style" => attr!("style"),
-        "width" => attr!("width"),
-        "height" => attr!("height"),
-        _ => None,
-    }
+/// A tag's attributes, read once (iTop Wrap addition: Swift searched the tag for `\bname=`,
+/// which also matched inside `data-src=` and inside other attributes' quoted values).
+///
+/// Names are lowercased and start after whitespace (or a `/`), as in HTML's tokenizer; a value
+/// is quoted (`"…"`, `'…'`) or unquoted. The first of two same-named attributes wins, as in HTML.
+pub(crate) struct Attributes {
+    /// (lowercased name, the quoted value as written; `None` when unquoted, unclosed or absent)
+    list: Vec<(String, Option<String>)>,
 }
 
-/// A quoted attribute's value, entities decoded. Unquoted values aren't read (as in Swift).
-fn attribute(name: &str, tag: &str) -> Option<String> {
-    let caps = attribute_regex(name)?.captures(tag)?;
-    let value = caps.get(2).or_else(|| caps.get(3))?;
-    Some(HtmlText::decode_entities(value.as_str()))
+impl Attributes {
+    /// `tag` is the whole tag, `<img …>`.
+    pub(crate) fn parse(tag: &str) -> Attributes {
+        let inner = tag.strip_prefix('<').unwrap_or(tag);
+        let inner = inner.strip_suffix('>').unwrap_or(inner);
+        let s: Vec<char> = inner.chars().collect();
+        let is_space = |c: char| c.is_whitespace();
+        // The tag name, after the `/` of an end tag; a `/` after it ends it (`<img/src="…">`).
+        let mut i = usize::from(s.first() == Some(&'/'));
+        while i < s.len() && !is_space(s[i]) && s[i] != '/' {
+            i += 1;
+        }
+        let mut list: Vec<(String, Option<String>)> = Vec::new();
+        loop {
+            while i < s.len() && (is_space(s[i]) || s[i] == '/') {
+                i += 1;
+            }
+            if i >= s.len() {
+                break;
+            }
+            // HTML lets a name start with `=`; it is part of the name then.
+            let start = i;
+            i += 1;
+            while i < s.len() && !is_space(s[i]) && !matches!(s[i], '/' | '=') {
+                i += 1;
+            }
+            let name: String = s[start..i].iter().collect::<String>().to_lowercase();
+            let mut j = i;
+            while j < s.len() && is_space(s[j]) {
+                j += 1;
+            }
+            let mut value = None;
+            if j < s.len() && s[j] == '=' {
+                j += 1;
+                while j < s.len() && is_space(s[j]) {
+                    j += 1;
+                }
+                match s.get(j) {
+                    Some(&q) if q == '"' || q == '\'' => {
+                        let from = j + 1;
+                        match s[from..].iter().position(|c| *c == q) {
+                            Some(len) => {
+                                value = Some(s[from..from + len].iter().collect());
+                                j = from + len + 1;
+                            }
+                            // Unclosed: the rest of the tag; not read as a value.
+                            None => j = s.len(),
+                        }
+                    }
+                    _ => {
+                        while j < s.len() && !is_space(s[j]) {
+                            j += 1;
+                        }
+                    }
+                }
+                i = j;
+            }
+            // Duplicates are kept; `get` finds the first.
+            list.push((name, value));
+        }
+        Attributes { list }
+    }
+
+    /// A quoted attribute's value, entities decoded. Unquoted values aren't read (as in Swift).
+    fn get(&self, name: &str) -> Option<String> {
+        let (_, value) = self.list.iter().find(|(n, _)| n == name)?;
+        value.as_deref().map(HtmlText::decode_entities)
+    }
 }
 
 /// Signature-icon size: the width and height it declares (attributes or inline style) are at
 /// most 40 px.
-pub(crate) fn is_small(tag: &str) -> bool {
-    fn px(name: &str, tag: &str) -> Option<i64> {
-        if let Some(v) = attribute(name, tag)
+pub(crate) fn is_small(attrs: &Attributes) -> bool {
+    fn px(name: &str, attrs: &Attributes) -> Option<i64> {
+        if let Some(v) = attrs.get(name)
             && let Some(n) = swift_int(&v.trim_matches(is_swift_whitespace).replace("px", ""))
         {
             return Some(n);
         }
-        let style = attribute("style", tag)?;
+        let style = attrs.get("style")?;
         let re = match name {
             "width" => regex!(r"(?i)(?:^|;)\s*width\s*:\s*(\d+)\s*px"),
             "height" => regex!(r"(?i)(?:^|;)\s*height\s*:\s*(\d+)\s*px"),
@@ -380,7 +437,7 @@ pub(crate) fn is_small(tag: &str) -> bool {
         let digits = re.captures(&style)?.get(1)?;
         swift_int(digits.as_str())
     }
-    let sizes: Vec<i64> = [px("width", tag), px("height", tag)]
+    let sizes: Vec<i64> = [px("width", attrs), px("height", attrs)]
         .into_iter()
         .flatten()
         .collect();
@@ -460,8 +517,8 @@ fn scheme_of(url: &str) -> Option<String> {
 }
 
 /// Only web and email links: `javascript:`, `file:` and the like keep their text but lose the link.
-pub(crate) fn link(tag: &str, base: &str) -> Option<String> {
-    let href = attribute("href", tag)?;
+pub(crate) fn link(attrs: &Attributes, base: &str) -> Option<String> {
+    let href = attrs.get("href")?;
     if href.is_empty() {
         return None;
     }
@@ -472,8 +529,8 @@ pub(crate) fn link(tag: &str, base: &str) -> Option<String> {
         .then_some(url)
 }
 
-pub(crate) fn image(tag: &str, base: &str) -> Option<RichImage> {
-    let src = attribute("src", tag)?;
+pub(crate) fn image(attrs: &Attributes, base: &str) -> Option<RichImage> {
+    let src = attrs.get("src")?;
     if src.to_lowercase().starts_with("data:image/")
         && let Some(comma) = src.find(',')
         && src[..comma].ends_with(";base64")
@@ -484,7 +541,7 @@ pub(crate) fn image(tag: &str, base: &str) -> Option<RichImage> {
     let items = query_items(&url);
     if is_inline_image_link(&items) {
         // `attribute(...) ?? query id`: a present but non-numeric data-img-id doesn't fall back.
-        let id = attribute("data-img-id", tag).or_else(|| {
+        let id = attrs.get("data-img-id").or_else(|| {
             items
                 .iter()
                 .find(|(n, _)| n == "id")
@@ -498,8 +555,8 @@ pub(crate) fn image(tag: &str, base: &str) -> Option<RichImage> {
 }
 
 /// An http(s) image that isn't a pasted iTop image: from another host, so never loaded.
-pub(crate) fn outside_image(tag: &str, base: &str) -> Option<String> {
-    let src = attribute("src", tag)?;
+pub(crate) fn outside_image(attrs: &Attributes, base: &str) -> Option<String> {
+    let src = attrs.get("src")?;
     if src.to_lowercase().starts_with("data:") {
         return None;
     }
