@@ -309,6 +309,11 @@ describe('TicketDetail: description, attachments and logs', () => {
     const viewer = await screen.findByRole('dialog', { name: 'Image' })
     expect(within(viewer).getByRole('checkbox', { name: 'Actual size' })).toBeInTheDocument()
     expect(within(viewer).getByRole('button', { name: 'Close' })).toHaveFocus()
+    // A click on the backdrop or the panel's padding doesn't drop the focus out of the viewer.
+    await userEvent.click(viewer.parentElement!.firstElementChild!)
+    expect(within(viewer).getByRole('button', { name: 'Close' })).toHaveFocus()
+    await userEvent.click(viewer)
+    expect(viewer.contains(document.activeElement)).toBe(true)
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Image' })).not.toBeInTheDocument()
   })

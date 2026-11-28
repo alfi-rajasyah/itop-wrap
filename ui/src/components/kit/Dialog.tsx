@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode, type RefO
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 import { Button, type KitButtonVariant } from "./Button";
+import { keepModalFocus } from "./focus";
 
 /* ─────────────────────────────────────────────────────────
  * DIALOG / SHEET — a modal on Beautiful UI's window surface (14px
@@ -11,7 +12,8 @@ import { Button, type KitButtonVariant } from "./Button";
  *
  *  - Esc cancels (an open dropdown or menu swallows Esc first).
  *  - ⌘↩ (Ctrl↩) confirms unless the confirm button is disabled/busy.
- *  - Focus moves in on open, Tab is trapped, focus returns on close.
+ *  - Focus moves in on open, Tab is trapped, focus returns on close;
+ *    a click on the backdrop doesn't take it out.
  *  - Cancel discards without asking: there is no backdrop-click close,
  *    so a stray click can't lose typed text.
  * ───────────────────────────────────────────────────────── */
@@ -130,9 +132,11 @@ export function Dialog({
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto p-4">
+    // A click beside the panel keeps the focus in it (still no click-to-close).
+    <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto p-4" onMouseDown={keepModalFocus}>
       <div
         aria-hidden
+        onMouseDown={keepModalFocus}
         className="fixed inset-0 bg-[oklch(0.2_0.01_264/0.28)] dark:bg-[oklch(0_0_0/0.5)]"
         style={{ animation: "fade-in 160ms ease-out both" }}
       />

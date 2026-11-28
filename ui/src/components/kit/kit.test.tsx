@@ -195,6 +195,27 @@ describe("Dialog", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("a click on the backdrop keeps the focus inside, so Esc and Tab still work (and doesn't close)", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    render(
+      <>
+        <button>outside</button>
+        <Sheet onCancel={onCancel} />
+      </>,
+    );
+    await waitFor(() => expect(screen.getByLabelText("Reason")).toHaveFocus());
+    const dialog = screen.getByRole("dialog");
+    await user.click(dialog.parentElement!.firstElementChild!);
+    await user.click(dialog.parentElement!);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByLabelText("Reason")).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole("button", { name: "outside" })).not.toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it("⌘↩ does nothing while the confirm button is disabled", async () => {
     const user = userEvent.setup();
     const onConfirm = vi.fn();
