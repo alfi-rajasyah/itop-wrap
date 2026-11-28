@@ -1757,7 +1757,6 @@ dependencies = [
  "objc2-foundation",
  "objc2-image-io",
  "reqwest",
- "security-framework",
  "security-framework-sys",
  "serde",
  "serde_json",
