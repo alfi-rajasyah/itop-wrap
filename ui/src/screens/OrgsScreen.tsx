@@ -135,7 +135,7 @@ function OrgView({ org }: { org: OrgDetailView }) {
               </h3>
               <ViewOptionsSummary className="mt-0.5" />
             </div>
-            <ViewMenu />
+            <ViewMenu placement="bottom-end" />
           </div>
           <TableStateView
             state={org.tickets}
