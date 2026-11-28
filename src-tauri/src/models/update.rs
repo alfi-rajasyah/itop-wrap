@@ -141,12 +141,28 @@ pub fn tag_name(body: &[u8]) -> Option<String> {
 
 // MARK: - Model
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct UpdateState {
     pub checking: bool,
     /// The latest release seen this session.
     pub latest: Option<Version>,
     pub dialog: Option<UpdateDialog>,
+    /// The `update.autoCheck` and `update.dismissed` settings, read once and kept in step by the
+    /// intents that change them, so publishing doesn't read the settings store each time.
+    pub auto_check: bool,
+    pub dismissed: Option<String>,
+}
+
+impl UpdateState {
+    pub fn load(prefs: &dyn Prefs) -> Self {
+        UpdateState {
+            checking: false,
+            latest: None,
+            dialog: None,
+            auto_check: auto_check_on(prefs),
+            dismissed: prefs.string(keys::DISMISSED),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -224,10 +240,9 @@ impl Workspace {
     }
 
     pub(crate) fn update_snapshot(&self, st: &State) -> UpdateSnapshot {
-        let prefs = self.0.prefs.as_ref();
-        let dismissed = prefs.string(keys::DISMISSED);
+        let dismissed = st.update.dismissed.as_deref();
         let notice = newer(st)
-            .filter(|v| dismissed.as_deref() != Some(v.to_string().as_str()))
+            .filter(|v| dismissed != Some(v.to_string().as_str()))
             .map(|v| UpdateNotice {
                 version: v.to_string(),
                 text: format!("iTop Wrap {v} is available"),
@@ -235,7 +250,7 @@ impl Workspace {
         UpdateSnapshot {
             current: CURRENT.to_owned(),
             checking: st.update.checking,
-            auto_check: auto_check_on(prefs),
+            auto_check: st.update.auto_check,
             notice,
             dialog: st.update.dialog.clone(),
         }
@@ -265,14 +280,15 @@ impl Workspace {
             UpdateIntent::Dismiss => {
                 let target = newer(&self.lock());
                 if let Some(v) = target {
-                    self.0
-                        .prefs
-                        .set_string(keys::DISMISSED, Some(&v.to_string()));
+                    let v = v.to_string();
+                    self.0.prefs.set_string(keys::DISMISSED, Some(&v));
+                    self.lock().update.dismissed = Some(v);
                 }
                 self.publish();
             }
             UpdateIntent::SetAutoCheck { on } => {
                 self.0.prefs.set_bool(keys::AUTO_CHECK, on);
+                self.lock().update.auto_check = on;
                 self.publish();
             }
         }
