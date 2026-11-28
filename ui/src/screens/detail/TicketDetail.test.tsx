@@ -442,6 +442,41 @@ describe('TicketDetail: composer', () => {
     }
   })
 
+  it('in the app, a failed pasteboard read still pastes the text; a composer gone by then gets nothing', async () => {
+    const mock = startMock()
+    const view = renderDetail()
+    await selectTicket(mock, 'mine', 'R-000412')
+    const original = mock.dispatch.bind(mock)
+    let answer: (result: unknown) => void = () => {}
+    const spy = vi.spyOn(mock, 'dispatch')
+    const exec = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    try {
+      const paste = async () =>
+        fireEvent.paste(await screen.findByRole('textbox', { name: 'Public entry' }), {
+          clipboardData: { files: [], types: ['text/plain'], getData: () => 'hello' },
+        })
+      spy.mockImplementation(((model, intent) =>
+        intent.type === 'pasteFromClipboard' ? Promise.reject(new Error('pasteboard')) : original(model, intent)) as typeof mock.dispatch)
+      await paste()
+      await waitFor(() => expect(exec).toHaveBeenCalledWith('insertText', false, 'hello'))
+      expect(log).toHaveBeenCalledWith('paste failed', expect.any(Error))
+
+      exec.mockClear()
+      spy.mockImplementation(((model, intent) =>
+        intent.type === 'pasteFromClipboard' ? new Promise<never>((resolve) => (answer = resolve as (result: unknown) => void)) : original(model, intent)) as typeof mock.dispatch)
+      await paste()
+      view.unmount()
+      await act(async () => answer('text'))
+      expect(exec).not.toHaveBeenCalled()
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+      log.mockRestore()
+    }
+  })
+
   it('a drag without images neither highlights the box nor is taken (LOG-15)', async () => {
     const mock = startMock()
     renderDetail()
