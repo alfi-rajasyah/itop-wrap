@@ -207,6 +207,38 @@ describe('TicketDetail: header', () => {
     expect(await screen.findByRole('button', { name: 'Start timer' })).toBeInTheDocument()
   })
 
+  it('in the app, Ctrl+T / Ctrl+E stay text-editing keys; ⌘T / ⌘E still work', async () => {
+    const mock = startMock()
+    const spy = vi.spyOn(mock, 'dispatch')
+    renderDetail()
+    await selectTicket(mock, 'mine', 'R-000412')
+    const field = await screen.findByRole('textbox', { name: 'Public entry' })
+    const w = window as unknown as Record<string, unknown>
+    w.__TAURI_INTERNALS__ = {}
+    try {
+      // fireEvent returns false when the default action was prevented.
+      expect(fireEvent.keyDown(field, { key: 't', ctrlKey: true })).toBe(true)
+      expect(fireEvent.keyDown(field, { key: 'e', ctrlKey: true })).toBe(true)
+      expect(spy).not.toHaveBeenCalledWith('detail:mine', { type: 'toggleTimer' })
+      expect(spy).not.toHaveBeenCalledWith('detail:mine', { type: 'edit' })
+      expect(fireEvent.keyDown(field, { key: 't', metaKey: true })).toBe(false)
+      expect(spy).toHaveBeenCalledWith('detail:mine', { type: 'toggleTimer' })
+      expect(fireEvent.keyDown(field, { key: 'e', metaKey: true })).toBe(false)
+      expect(spy).toHaveBeenCalledWith('detail:mine', { type: 'edit' })
+    } finally {
+      delete w.__TAURI_INTERNALS__
+    }
+  })
+
+  it('in the browser mock, Ctrl stands in for ⌘ (Ctrl+E opens Edit…)', async () => {
+    const mock = startMock()
+    const spy = vi.spyOn(mock, 'dispatch')
+    renderDetail()
+    await selectTicket(mock, 'mine', 'R-000412')
+    expect(fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true })).toBe(false)
+    expect(spy).toHaveBeenCalledWith('detail:mine', { type: 'edit' })
+  })
+
   it('shows the web stopwatch label instead of a button (TMR-19)', async () => {
     const mock = startMock()
     renderDetail()

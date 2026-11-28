@@ -1,8 +1,12 @@
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { isTauri } from '@/backend'
 
-/** ⌘ on macOS (Ctrl elsewhere, for the browser mock), with no other modifier. */
+/**
+ * ⌘ with no other modifier. Ctrl stands in for ⌘ only in the browser mock: in the app, Ctrl+E,
+ * Ctrl+T, Ctrl+N… are macOS text-editing keys and must reach the text field.
+ */
 export function isCommand(e: KeyboardEvent | ReactKeyboardEvent, key: string): boolean {
-  return (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === key
+  return (e.metaKey || (e.ctrlKey && !isTauri())) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === key
 }
 
 /**
