@@ -85,7 +85,10 @@ export function Dialog({
       const target =
         initialFocusRef?.current ??
         (focusFirstField ? panel.querySelector<HTMLElement>("[data-autofocus]") : null) ??
-        (focusFirstField ? panel.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE})`) : null) ??
+        // Not an aria-disabled button: it can be reached with Tab, but a sheet shouldn't open on it.
+        (focusFirstField
+          ? panel.querySelector<HTMLElement>(`[data-dialog-body] :is(${FOCUSABLE}):not([aria-disabled="true"])`)
+          : null) ??
         panel;
       target.focus();
     });
