@@ -135,24 +135,47 @@ pub struct HtmlText;
 /// tag can only start one of the two names, one alternative per name matches the same text.
 pub(crate) const SCRIPT_STYLE: &str = r"(?is)<script\b.*?</script\s*>|<style\b.*?</style\s*>";
 
+/// HTML comments, dropped whole before anything else (iTop Wrap addition: in Swift the tags
+/// inside were removed and their text, such as Outlook's `<!--[if mso]><xml>…</xml><![endif]-->`
+/// settings, was shown). An unclosed `<!--` is left to the tag rules.
+pub(crate) const COMMENT: &str = r"(?s)<!--.*?-->";
+
+/// The rest of a tag after its name, up to its closing `>` (iTop Wrap addition; Swift's
+/// `[^>]*>` ended a tag at the first `>`). A `>` inside a quoted attribute value (`="…"` or
+/// `='…'`) doesn't end it. A quote that doesn't follow `=`, or that is never closed, is an
+/// ordinary character, so such a tag still ends at its first `>`, as before.
+macro_rules! tag_rest {
+    () => {
+        r#"(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*>"#
+    };
+}
+pub(crate) use tag_rest;
+
 impl HtmlText {
     pub fn plain(html: &str) -> String {
-        let mut s = replace_all(regex!(SCRIPT_STYLE), html, "");
-        s = replace_all(regex!(r"(?i)<img\b[^>]*>"), &s, "[Image]");
+        let mut s = replace_all(regex!(COMMENT), html, "");
+        s = replace_all(regex!(SCRIPT_STYLE), &s, "");
+        s = replace_all(regex!(concat!(r"(?i)<img\b", tag_rest!())), &s, "[Image]");
         s = replace_all(regex!(r"(?i)<br\s*/?>"), &s, "\n");
-        s = replace_all(regex!(r"(?i)<li\b[^>]*>"), &s, "\n• ");
+        s = replace_all(regex!(concat!(r"(?i)<li\b", tag_rest!())), &s, "\n• ");
         s = replace_all(
-            regex!(r"(?i)</?(p|h[1-6]|blockquote|figure|ul|ol|table|pre)\b[^>]*>"),
+            regex!(concat!(
+                r"(?i)</?(p|h[1-6]|blockquote|figure|ul|ol|table|pre)\b",
+                tag_rest!()
+            )),
             &s,
             "\n\n",
         );
         s = replace_all(
-            regex!(r"(?i)</?(div|tr|section|article|header|footer)\b[^>]*>"),
+            regex!(concat!(
+                r"(?i)</?(div|tr|section|article|header|footer)\b",
+                tag_rest!()
+            )),
             &s,
             "\n",
         );
-        s = replace_all(regex!(r"(?i)</?(td|th)\b[^>]*>"), &s, " ");
-        s = replace_all(regex!(r"<[^>]*>"), &s, "");
+        s = replace_all(regex!(concat!(r"(?i)</?(td|th)\b", tag_rest!())), &s, " ");
+        s = replace_all(regex!(concat!("<", tag_rest!())), &s, "");
         Self::normalize(&Self::decode_entities(&s))
     }
 
