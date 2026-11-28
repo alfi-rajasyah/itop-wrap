@@ -356,9 +356,9 @@ impl Attributes {
         let inner = inner.strip_suffix('>').unwrap_or(inner);
         let s: Vec<char> = inner.chars().collect();
         let is_space = |c: char| c.is_whitespace();
-        let mut i = 0;
-        // The tag name (and a `/` of an end tag).
-        while i < s.len() && !is_space(s[i]) && s[i] != '>' {
+        // The tag name, after the `/` of an end tag; a `/` after it ends it (`<img/src="…">`).
+        let mut i = usize::from(s.first() == Some(&'/'));
+        while i < s.len() && !is_space(s[i]) && s[i] != '/' {
             i += 1;
         }
         let mut list: Vec<(String, Option<String>)> = Vec::new();

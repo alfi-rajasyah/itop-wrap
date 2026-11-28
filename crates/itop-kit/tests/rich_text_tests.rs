@@ -269,6 +269,11 @@ mod rich_text_tests {
             ),
             [RichBlock::Image(RichImage::Data(b"ABC".to_vec()))]
         );
+        // A `/` separates attributes too.
+        assert_eq!(
+            RichText::parse(r#"<img/src="data:image/png;base64,QUJD"/>"#, BASE),
+            [RichBlock::Image(RichImage::Data(b"ABC".to_vec()))]
+        );
         // Names are matched whole and case-insensitively.
         assert_eq!(
             RichText::parse(r#"<A HREF="https://kb.example.com/1">kb</A>"#, BASE),
