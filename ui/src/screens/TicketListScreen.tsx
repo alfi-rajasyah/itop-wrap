@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { useModel, type ListBody, type ListScope, type ListSnapshot, type Send } from '@/backend'
 import {
   EmptyState,
@@ -108,10 +108,8 @@ function Content({ list, send }: { list: ListSnapshot; send: Send<'list:mine'> }
 
 /** The status bars above the rows, then the rows (LIST-24…27, LIST-37, LIST-62, LIST-69). */
 function Body({ body, list, send }: { body: ListBody; list: ListSnapshot; send: Send<'list:mine'> }) {
-  const [timer] = useModel('timer')
   const [, sendShell] = useModel('shell')
-  const runningClock = timer?.running?.clock ?? null
-  const assign = (ticketId: string) => () => void send({ type: 'rowAssignToMe', ticketId })
+  const assign = useCallback((ticketId: string) => void send({ type: 'rowAssignToMe', ticketId }), [send])
 
   const bars: ReactNode[] = []
   if (body.lookupBar) {
@@ -168,13 +166,13 @@ function Body({ body, list, send }: { body: ListBody; list: ListSnapshot; send: 
         >
           {body.extraSection ? (
             <ListSection title={body.extraSection.title}>
-              <ListRow row={body.extraSection.row} runningClock={runningClock} onAssignToMe={assign(body.extraSection.row.ticket.id)} />
+              <ListRow row={body.extraSection.row} onAssignToMe={assign} />
             </ListSection>
           ) : null}
           {body.sections.map((section) => (
             <ListSection key={section.group} title={section.title} count={section.total}>
               {section.rows.map((row) => (
-                <ListRow key={row.ticket.id} row={row} runningClock={runningClock} onAssignToMe={assign(row.ticket.id)} />
+                <ListRow key={row.ticket.id} row={row} onAssignToMe={assign} />
               ))}
             </ListSection>
           ))}

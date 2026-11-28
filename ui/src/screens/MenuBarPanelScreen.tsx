@@ -1,4 +1,4 @@
-import { isTauri, useModel, type MenuRow, type Send } from '@/backend'
+import { isTauri, useModel, useModelSelector, useSend, type MenuRow, type Send } from '@/backend'
 import {
   Button,
   LoadingState,
@@ -20,7 +20,6 @@ import { TimerNotice } from './list/TimerNotice'
  */
 export default function MenuBarPanelScreen() {
   const [menu, send] = useModel('menubar')
-  const [timer, sendTimer] = useModel('timer')
   const [, sendSettings] = useModel('settings')
 
   useWindowKeyDown((e) => {
@@ -45,26 +44,7 @@ export default function MenuBarPanelScreen() {
 
   if (!menu) return null
   const content = menu.content
-  const counter = timer?.running?.counter ?? null
-
-  const row = (r: MenuRow) => (
-    <MenuBarTicketRow
-      key={r.ticketId}
-      ticketRef={r.ref}
-      title={r.title}
-      needsYou={r.needsYou}
-      runningLabel={r.right.type === 'running' ? (counter ?? r.right.counter) : null}
-      total={r.right.type === 'spent' ? r.right.text : undefined}
-      timer={r.button.type === 'slot' ? 'none' : r.button.type}
-      timerDisabled={r.button.type === 'start' ? !r.button.enabled : false}
-      timerTooltip={r.button.type === 'start' ? r.button.help : undefined}
-      onToggleTimer={() =>
-        void (r.button.type === 'stop' ? sendTimer({ type: 'stop' }) : sendTimer({ type: 'start', ticketId: r.ticketId }))
-      }
-      onOpen={() => void send({ type: 'openTicket', ticketId: r.ticketId })}
-      onResolve={r.canResolve ? () => void send({ type: 'resolve', ticketId: r.ticketId }) : undefined}
-    />
-  )
+  const row = (r: MenuRow) => <PanelRow key={r.ticketId} row={r} send={send} />
 
   return (
     <div className="p-px">
@@ -103,6 +83,30 @@ export default function MenuBarPanelScreen() {
         />
       </MenuBarPanel>
     </div>
+  )
+}
+
+/** One ticket row. Only the running one follows the timer's per-second counter. */
+function PanelRow({ row: r, send }: { row: MenuRow; send: Send<'menubar'> }) {
+  const sendTimer = useSend('timer')
+  const running = r.right.type === 'running'
+  const counter = useModelSelector('timer', (timer) => (running ? (timer?.running?.counter ?? null) : null))
+  return (
+    <MenuBarTicketRow
+      ticketRef={r.ref}
+      title={r.title}
+      needsYou={r.needsYou}
+      runningLabel={r.right.type === 'running' ? (counter ?? r.right.counter) : null}
+      total={r.right.type === 'spent' ? r.right.text : undefined}
+      timer={r.button.type === 'slot' ? 'none' : r.button.type}
+      timerDisabled={r.button.type === 'start' ? !r.button.enabled : false}
+      timerTooltip={r.button.type === 'start' ? r.button.help : undefined}
+      onToggleTimer={() =>
+        void (r.button.type === 'stop' ? sendTimer({ type: 'stop' }) : sendTimer({ type: 'start', ticketId: r.ticketId }))
+      }
+      onOpen={() => void send({ type: 'openTicket', ticketId: r.ticketId })}
+      onResolve={r.canResolve ? () => void send({ type: 'resolve', ticketId: r.ticketId }) : undefined}
+    />
   )
 }
 

@@ -129,11 +129,29 @@ export function useModel<K extends ModelId>(model: K): [SnapshotOf<K> | null, Se
     useCallback((listener: () => void) => current.watch(model, listener), [current, model]),
     () => current.read(model),
   )
-  const send = useCallback(
+  return [snapshot, useSend(model)]
+}
+
+/** The model's `send` without following its snapshot (no re-render on its pushes). */
+export function useSend<K extends ModelId>(model: K): Send<K> {
+  const current = store
+  return useCallback(
     <I extends IntentOf<K>>(intent: I) => current.dispatch<K, I>(model, intent),
     [current, model],
   ) as Send<K>
-  return [snapshot, send]
+}
+
+/**
+ * One slice of a model: `useModelSelector('timer', (t) => t?.running?.clock ?? null)`. The
+ * component re-renders only when the selected value changes (`Object.is`), not on every push —
+ * so select a primitive, or something the snapshot keeps by identity.
+ */
+export function useModelSelector<K extends ModelId, T>(model: K, select: (snapshot: SnapshotOf<K> | null) => T): T {
+  const current = store
+  return useSyncExternalStore(
+    useCallback((listener: () => void) => current.watch(model, listener), [current, model]),
+    () => select(current.read(model)),
+  )
 }
 
 /** Opens an http, https or mailto URL in the default app. */

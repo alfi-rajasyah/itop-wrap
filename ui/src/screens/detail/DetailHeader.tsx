@@ -10,7 +10,7 @@ import {
   Tooltip,
   type MenuEntry,
 } from '@/components/kit'
-import { openUrl, useModel, type ListScope, type TicketDetailView } from '@/backend'
+import { openUrl, useModel, useModelSelector, type ListScope, type TicketDetailView } from '@/backend'
 import { cn } from '@/lib/utils'
 import { useCloseConfirm } from '../sheets/closeConfirmStore'
 
@@ -25,7 +25,6 @@ import { useCloseConfirm } from '../sheets/closeConfirmStore'
 
 export function DetailHeader({ scope, view }: { scope: ListScope; view: TicketDetailView }) {
   const [, send] = useModel(`detail:${scope}`)
-  const [timer] = useModel('timer')
   const [, sendAssign] = useModel(`assign:${scope}`)
   const [, sendPending] = useModel(`pending:${scope}`)
   const [, sendResolve] = useModel(`resolve:${scope}`)
@@ -110,7 +109,7 @@ export function DetailHeader({ scope, view }: { scope: ListScope; view: TicketDe
 
       <div ref={actionsRef} className="flex w-max shrink-0 items-center gap-2 pt-0.5">
         {timerButton.type === 'running' ? (
-          <TimerButton state="running" counter={timer?.running?.counter ?? undefined} onToggle={() => run(send({ type: 'toggleTimer' }))} />
+          <RunningTimerButton onToggle={() => run(send({ type: 'toggleTimer' }))} />
         ) : timerButton.type === 'webStopwatch' ? (
           <TimerButton state="web" label={timerButton.label} />
         ) : timerButton.type === 'start' ? (
@@ -140,4 +139,10 @@ export function DetailHeader({ scope, view }: { scope: ListScope; view: TicketDe
       </div>
     </div>
   )
+}
+
+/** The running timer's button: the only part of the header that follows the per-second counter. */
+function RunningTimerButton({ onToggle }: { onToggle: () => void }) {
+  const counter = useModelSelector('timer', (timer) => timer?.running?.counter)
+  return <TimerButton state="running" counter={counter ?? undefined} onToggle={onToggle} />
 }
