@@ -1,6 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { ImageIntakeItem, IntentOf, ModelId, ResultOf, SnapshotOf } from './contract'
-import { createMockBackend, mockOptionsFromSearch } from './mock'
 import { createTauriBackend } from './tauri'
 import type { Backend } from './transport'
 
@@ -97,14 +96,16 @@ export class ModelStore {
   private readonly settingQueue = new Map<ModelId, Promise<void>>()
 }
 
-function selectBackend(): Backend {
+async function selectBackend(): Promise<Backend> {
   if (isTauri()) return createTauriBackend()
+  // Loaded only outside the app, so the mock (and its demo data) never loads in the Tauri windows.
+  const { createMockBackend, mockOptionsFromSearch } = await import('./mock')
   const search = typeof window !== 'undefined' ? window.location.search : ''
   return createMockBackend(mockOptionsFromSearch(search))
 }
 
 /** The app's backend: Tauri inside the app, the mock in a plain browser and in tests. */
-export const backend: Backend = selectBackend()
+export const backend: Backend = await selectBackend()
 
 let store = new ModelStore(backend)
 
