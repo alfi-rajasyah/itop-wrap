@@ -428,6 +428,7 @@ impl Workspace {
         let snaps = {
             let mut st = self.lock();
             self.sync_details(&mut st);
+            self.sync_rich(&mut st);
             Snaps {
                 shell: self.shell_snapshot(&st),
                 options: st.options.snapshot(),

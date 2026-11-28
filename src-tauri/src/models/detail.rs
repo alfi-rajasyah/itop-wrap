@@ -59,6 +59,9 @@ pub struct DetailState {
     pub sending: bool,
     pub send_error: Option<String>,
     pub attachments: AttachmentsState,
+    /// How many loads succeeded: each one may bring new texts, so `rich` is rebuilt after it.
+    pub loads: u64,
+    pub rich: RichCache,
 }
 
 impl Default for DetailState {
@@ -73,7 +76,62 @@ impl Default for DetailState {
             sending: false,
             send_error: None,
             attachments: AttachmentsState::default(),
+            loads: 0,
+            rich: RichCache::default(),
         }
+    }
+}
+
+/// The description and the shown tab's entries as rich content.
+#[derive(Clone, Debug, Default)]
+pub struct RichParts {
+    pub description: Option<RichContent>,
+    pub entries: Vec<RichContent>,
+}
+
+/// The loaded detail's [`RichParts`], kept between publishes (not in Swift, where SwiftUI only
+/// parsed on re-render): every publish rebuilds the snapshot, and one runs on each composer
+/// keystroke, so the HTML is parsed (and embedded images base64-encoded) once per load, tab and
+/// web URL instead. The entries' date headers depend on the clock and aren't kept.
+#[derive(Clone, Debug, Default)]
+pub struct RichCache {
+    /// What the parts were built for: `DetailState::loads`, the tab, the ticket's web URL.
+    key: Option<(u64, LogTab, String)>,
+    parts: RichParts,
+}
+
+impl RichCache {
+    fn get(&self, loads: u64, tab: LogTab, web_url: &str) -> Option<&RichParts> {
+        match &self.key {
+            Some((n, t, url)) if *n == loads && *t == tab && url == web_url => Some(&self.parts),
+            _ => None,
+        }
+    }
+}
+
+/// `RichTextView` for the description (none when it has neither text nor an image) and for each
+/// entry of the shown tab.
+fn rich_parts(det: &TicketDetail, tab: LogTab, base: &str, web_url: &str) -> RichParts {
+    let entries = if tab == LogTab::Public {
+        &det.public_log
+    } else {
+        &det.private_log
+    };
+    RichParts {
+        description: if det.description.is_empty() && !det.description_html.contains("<img") {
+            None
+        } else {
+            Some(rich_content(
+                Some(&det.description_html),
+                &det.description,
+                base,
+                Some(web_url),
+            ))
+        },
+        entries: entries
+            .iter()
+            .map(|e| rich_content(e.html.as_deref(), &e.text, base, Some(web_url)))
+            .collect(),
     }
 }
 
@@ -428,6 +486,33 @@ impl Workspace {
         }
     }
 
+    /// Rebuilds a detail's [`RichCache`] when what it shows changed (a load, the tab, the web URL),
+    /// before the snapshots are built.
+    pub(crate) fn sync_rich(&self, st: &mut State) {
+        let base = self.base_url();
+        for scope in ListScope::ALL {
+            let i = scope.index();
+            let d = &st.details[i];
+            let (Some(model_ticket), Some(det)) = (&d.ticket, d.loaded()) else {
+                continue;
+            };
+            // The list's latest copy, as `detail_snapshot` reads it (DET-1).
+            let t = st.lists[i]
+                .ticket(Some(&model_ticket.id()))
+                .unwrap_or(model_ticket);
+            let web_url = self.web_url(t);
+            if d.rich.get(d.loads, d.tab, &web_url).is_some() {
+                continue;
+            }
+            let parts = rich_parts(det, d.tab, base, &web_url);
+            let d = &mut st.details[i];
+            d.rich = RichCache {
+                key: Some((d.loads, d.tab, web_url)),
+                parts,
+            };
+        }
+    }
+
     /// `load()`: a failed reload keeps what was loaded (DET-5).
     pub(crate) async fn detail_load(&self, scope: ListScope, instance: u64) {
         let i = scope.index();
@@ -452,7 +537,10 @@ impl Workspace {
                 return;
             }
             match result {
-                Ok(detail) => d.phase = DetailPhase::Loaded(Box::new(detail)),
+                Ok(detail) => {
+                    d.phase = DetailPhase::Loaded(Box::new(detail));
+                    d.loads += 1;
+                }
                 Err(e) => {
                     if d.loaded().is_none() {
                         d.phase = DetailPhase::Failed(self.describe(&e));
@@ -668,6 +756,15 @@ impl Workspace {
                     &det.private_log
                 };
                 let now = self.now();
+                // Parsed by `sync_rich` on publish; parsed here only when called outside one.
+                let fresh;
+                let rich = match d.rich.get(d.loads, d.tab, &web_url) {
+                    Some(parts) => parts,
+                    None => {
+                        fresh = rich_parts(det, d.tab, base, &web_url);
+                        &fresh
+                    }
+                };
                 DetailBody::Loaded {
                     service_line: (!det.service_name.is_empty()).then(|| {
                         [det.service_name.as_str(), det.subcategory_name.as_str()]
@@ -676,22 +773,12 @@ impl Workspace {
                             .collect::<Vec<_>>()
                             .join(" › ")
                     }),
-                    description: if det.description.is_empty()
-                        && !det.description_html.contains("<img")
-                    {
-                        None
-                    } else {
-                        Some(rich_content(
-                            Some(&det.description_html),
-                            &det.description,
-                            base,
-                            Some(&web_url),
-                        ))
-                    },
+                    description: rich.description.clone(),
                     tab: d.tab,
                     entries: entries
                         .iter()
-                        .map(|e| LogEntryView {
+                        .zip(&rich.entries)
+                        .map(|(e, content)| LogEntryView {
                             id: e.id,
                             header: [
                                 Some(e.author.clone()),
@@ -705,7 +792,7 @@ impl Workspace {
                             .collect::<Vec<_>>()
                             .join(" · "),
                             is_private: !is_public,
-                            content: rich_content(e.html.as_deref(), &e.text, base, Some(&web_url)),
+                            content: content.clone(),
                         })
                         .collect(),
                     empty_log_text: entries.is_empty().then(|| {

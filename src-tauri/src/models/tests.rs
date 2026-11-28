@@ -1917,6 +1917,79 @@ async fn det_37_39_log_entries() {
     assert_eq!(e["content"]["blocks"][0]["runs"][0]["text"], "Hello");
 }
 
+/// Not a Swift test: the detail parses its rich text (and encodes embedded images) once per load
+/// and tab, not on every publish (each composer keystroke publishes), and the snapshot is the same
+/// as one built from scratch.
+#[tokio::test(start_paused = true)]
+async fn det_rich_text_is_parsed_once_per_load_and_tab() {
+    let builds = || super::records::RICH_CONTENT_BUILDS.with(|n| n.get());
+    let entry = |id: i64, text: &str| {
+        json!({"date": "2026-11-16 09:12:00", "user_login": "jane", "user_id": "7", "message": text,
+               "message_html": format!("<p>{text}</p>"), "id": id})
+    };
+    let h = Harness::new(FakeITop::with(vec![ticket("1", "assigned", "7")]));
+    {
+        let mut detail = h.itop.detail.lock().unwrap_or_else(|e| e.into_inner());
+        detail["description"] =
+            json!(r#"<p>See <img src="data:image/png;base64,iVBORw0KGgo="></p>"#);
+        detail["public_log"] = json!({"entries": [entry(1, "Hello"), entry(2, "Again")]});
+        detail["private_log"] = json!({"entries": [entry(3, "Secret")]});
+    }
+    h.load().await;
+    select(&h, MINE, Some("UserRequest::1"));
+    h.settle().await;
+    let loaded = h.snap("detail:mine");
+    assert_eq!(loaded["body"]["entries"].as_array().map(Vec::len), Some(2));
+    assert!(
+        loaded["body"]["description"]["blocks"]
+            .as_array()
+            .is_some_and(|b| b.iter().any(|b| b["type"] == "image")),
+        "{loaded}"
+    );
+    let parsed = builds();
+    for n in 0..20 {
+        send(
+            &h,
+            "detail:mine",
+            json!({"type": "setDraft", "text": format!("draft {n}")}),
+        )
+        .await
+        .expect("ok");
+    }
+    assert_eq!(builds(), parsed, "keystrokes reuse the parsed text");
+    let typed = h.snap("detail:mine");
+    assert_eq!(typed["composer"]["draft"], "draft 19");
+    assert_eq!(typed["body"], loaded["body"]);
+    let from_scratch = |h: &Harness| {
+        let mut st = h.ws.lock();
+        st.details[MINE.index()].rich = Default::default();
+        serde_json::to_value(h.ws.detail_snapshot(&st, MINE)).ok()
+    };
+    assert_eq!(from_scratch(&h), Some(typed));
+
+    send(
+        &h,
+        "detail:mine",
+        json!({"type": "setTab", "tab": "private"}),
+    )
+    .await
+    .expect("ok");
+    let before = builds();
+    let private = h.snap("detail:mine");
+    assert_eq!(
+        private["body"]["entries"][0]["content"]["blocks"][0]["runs"][0]["text"],
+        "Secret"
+    );
+    assert_eq!(builds(), before, "parsed once for the new tab");
+    assert_eq!(from_scratch(&h), Some(h.snap("detail:mine")));
+
+    let before = builds();
+    send(&h, "detail:mine", json!({"type": "retry"}))
+        .await
+        .expect("ok");
+    assert_eq!(builds(), before + 2, "a new load is parsed again");
+}
+
 #[tokio::test(start_paused = true)]
 async fn log_4_to_7_drafts_and_send() {
     let h = detail_harness(ticket("1", "assigned", "7"), true).await;
