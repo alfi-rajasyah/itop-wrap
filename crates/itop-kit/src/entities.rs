@@ -369,7 +369,11 @@ mod tests {
 
     #[test]
     fn table_is_sorted_and_unique() {
-        assert!(NAMED.windows(2).all(|w| w[0].0.as_bytes() < w[1].0.as_bytes()));
+        assert!(
+            NAMED
+                .windows(2)
+                .all(|w| w[0].0.as_bytes() < w[1].0.as_bytes())
+        );
         assert!(NAMED.iter().all(|(n, _)| named(n).is_some()));
     }
 
@@ -390,7 +394,10 @@ mod tests {
 
     #[test]
     fn lenient_keeps_what_it_does_not_know() {
-        assert_eq!(decode_lenient("a & b &; &x &bogus; &amp;"), "a & b &; &x &bogus; &");
+        assert_eq!(
+            decode_lenient("a & b &; &x &bogus; &amp;"),
+            "a & b &; &x &bogus; &"
+        );
         assert_eq!(decode_lenient("&amp;amp; &&lt;"), "&amp; &<");
         assert_eq!(decode_lenient("&#38;#38;"), "&#38;");
     }

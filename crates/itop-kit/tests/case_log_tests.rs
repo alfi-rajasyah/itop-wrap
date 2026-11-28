@@ -142,7 +142,10 @@ mod html_text_tests {
     fn all_html4_entities() {
         let cases = [
             ("Gr&uuml;&szlig;e aus M&uuml;nchen", "Grüße aus München"),
-            ("Jos&eacute; Garc&iacute;a L&oacute;pez", "José García López"),
+            (
+                "Jos&eacute; Garc&iacute;a L&oacute;pez",
+                "José García López",
+            ),
             ("&Uuml;ber &Aring;sa &aring; &AElig;", "Über Åsa å Æ"),
             ("&bull; one &rarr; two &larr; &harr;", "• one → two ← ↔"),
             ("iTop&trade; &sect;3 &para; &micro;s", "iTop™ §3 ¶ µs"),
