@@ -312,7 +312,7 @@ impl CMDBQueries {
         }
         Some(format!(
             "SELECT FunctionalCI WHERE name LIKE {}",
-            oql::quote(&format!("%{q}%"))
+            oql::like_contains(q)
         ))
     }
 

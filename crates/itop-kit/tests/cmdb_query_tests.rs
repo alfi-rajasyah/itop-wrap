@@ -37,6 +37,24 @@ mod cmdb_search_tests {
         );
     }
 
+    /// Not a Swift test: `%`, `_` and `\` typed in the search are literal characters, not LIKE
+    /// wildcards or an escape that eats the closing `%`
+    #[test]
+    fn like_wildcards_are_literal() {
+        assert_eq!(
+            CMDBQueries::search("srv_01").as_deref(),
+            Some(r"SELECT FunctionalCI WHERE name LIKE '%srv\\_01%'")
+        );
+        assert_eq!(
+            CMDBQueries::search("100%").as_deref(),
+            Some(r"SELECT FunctionalCI WHERE name LIKE '%100\\%%'")
+        );
+        assert_eq!(
+            CMDBQueries::search(r"C:\").as_deref(),
+            Some(r"SELECT FunctionalCI WHERE name LIKE '%C:\\\\%'")
+        );
+    }
+
     /// Fewer than 2 characters doesn't search
     #[test]
     fn too_short() {

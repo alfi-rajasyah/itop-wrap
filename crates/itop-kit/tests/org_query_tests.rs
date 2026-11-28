@@ -140,6 +140,19 @@ mod people_tests {
         );
     }
 
+    /// Not a Swift test: `%`, `_` and `\` in a word are literal characters, not LIKE wildcards
+    #[test]
+    fn like_wildcards_are_literal() {
+        assert_eq!(
+            OrgQueries::people_search(r"o_n 5% a\").as_deref(),
+            Some(concat!(
+                r"SELECT Person WHERE (name LIKE '%o\\_n%' OR first_name LIKE '%o\\_n%')",
+                r" AND (name LIKE '%5\\%%' OR first_name LIKE '%5\\%%')",
+                r" AND (name LIKE '%a\\\\%' OR first_name LIKE '%a\\\\%')"
+            ))
+        );
+    }
+
     /// Fewer than 2 characters doesn't search
     #[test]
     fn too_short() {

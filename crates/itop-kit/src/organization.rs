@@ -185,7 +185,7 @@ impl OrgQueries {
             .split(' ')
             .filter(|w| !w.is_empty())
             .map(|word| {
-                let w = oql::quote(&format!("%{word}%"));
+                let w = oql::like_contains(word);
                 format!("(name LIKE {w} OR first_name LIKE {w})")
             })
             .collect();
