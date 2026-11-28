@@ -126,3 +126,90 @@ impl Hub {
             .unwrap_or(Value::Null)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn hub() -> (Hub, Arc<RecordingSink>) {
+        let sink = Arc::new(RecordingSink::default());
+        (Hub::new(sink.clone()), sink)
+    }
+
+    #[test]
+    fn an_unchanged_snapshot_is_not_emitted_again() {
+        let (hub, sink) = hub();
+        hub.publish("timer", &json!({"counter": "00:00:01"}));
+        hub.publish("timer", &json!({"counter": "00:00:01"}));
+        assert_eq!(
+            sink.take(),
+            vec![("timer".to_owned(), json!({"counter": "00:00:01"}))]
+        );
+        assert_eq!(hub.get("timer"), json!({"counter": "00:00:01"}));
+    }
+
+    #[test]
+    fn a_changed_snapshot_is_emitted_and_stored() {
+        let (hub, sink) = hub();
+        hub.publish("timer", &json!({"counter": "00:00:01"}));
+        hub.publish("timer", &json!({"counter": "00:00:02"}));
+        assert_eq!(sink.take().len(), 2);
+        assert_eq!(hub.get("timer"), json!({"counter": "00:00:02"}));
+    }
+
+    #[test]
+    fn emissions_keep_the_publish_order() {
+        let (hub, sink) = hub();
+        hub.publish("shell", &json!(1));
+        hub.publish("timer", &json!(2));
+        hub.publish("shell", &json!(3));
+        hub.publish("menubar", &json!(4));
+        let order: Vec<(String, Value)> = sink.take();
+        assert_eq!(
+            order,
+            vec![
+                ("shell".to_owned(), json!(1)),
+                ("timer".to_owned(), json!(2)),
+                ("shell".to_owned(), json!(3)),
+                ("menubar".to_owned(), json!(4)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_session_hub_drops_publishes_but_still_clears() {
+        let (hub, sink) = hub();
+        let session = hub.gated();
+        session.publish("timer", &json!(1));
+        assert!(!session.is_closed());
+        session.close();
+        assert!(session.is_closed());
+        assert!(!hub.is_closed(), "only the session's hub is closed");
+        session.publish("timer", &json!(2));
+        session.publish("menubar", &json!(3));
+        assert_eq!(session.get("timer"), json!(1));
+        assert_eq!(session.get("menubar"), Value::Null);
+        session.clear("timer");
+        assert_eq!(hub.get("timer"), Value::Null);
+        assert_eq!(
+            sink.take(),
+            vec![
+                ("timer".to_owned(), json!(1)),
+                ("timer".to_owned(), Value::Null),
+            ]
+        );
+        // The app's own hub (session, …) keeps publishing.
+        hub.publish("session", &json!(4));
+        assert_eq!(sink.take(), vec![("session".to_owned(), json!(4))]);
+    }
+
+    #[test]
+    fn clearing_a_missing_model_emits_nothing() {
+        let (hub, sink) = hub();
+        hub.clear("timer");
+        assert!(sink.take().is_empty());
+        assert!(hub.models().is_empty());
+    }
+}
