@@ -25,7 +25,7 @@ describe('TicketListScreen: states (LIST-44, LIST-60…63, LIST-68)', () => {
     expect(await screen.findByText('Loading tickets from iTop')).toBeInTheDocument()
     expect(screen.getByText('Loading')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^View options/ })).toBeNull()
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Refresh' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('failed first load: the error and Retry, which refreshes', async () => {

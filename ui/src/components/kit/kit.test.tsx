@@ -2,9 +2,11 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { Button } from "./Button";
 import { Composer } from "./Composer";
 import { Dialog } from "./Dialog";
 import { DropdownField, type DropdownItem } from "./DropdownField";
+import { IconButton } from "./IconButton";
 import { RefChip } from "./Ref";
 
 const CODES: DropdownItem[] = ["Assistance", "Bug fixed", "Hardware repair", "Other", "Training"].map((l) => ({ value: l.toLowerCase(), label: l }));
@@ -241,6 +243,45 @@ describe("Dialog", () => {
   });
 });
 
+describe("Button / IconButton: disabled with a reason", () => {
+  it("stays focusable and aria-disabled, the click does nothing, keyboard focus gives the reason", async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    render(
+      <>
+        <button>before</button>
+        <Button disabled tooltip="It's already yours" onClick={onClick}>
+          Assign to me
+        </Button>
+        <IconButton label="Start timer" tooltip="Changes to iTop are switched off" disabled onClick={onClick} icon={null} />
+        <Button disabled onClick={onClick}>
+          No reason
+        </Button>
+      </>,
+    );
+    const assign = screen.getByRole("button", { name: "Assign to me" });
+    const timer = screen.getByRole("button", { name: "Start timer" });
+    expect(assign).toHaveAttribute("aria-disabled", "true");
+    expect(assign).not.toHaveAttribute("disabled");
+    expect(timer).toHaveAttribute("aria-disabled", "true");
+    // Without a reason it stays natively disabled, out of the Tab order.
+    expect(screen.getByRole("button", { name: "No reason" })).toBeDisabled();
+
+    screen.getByRole("button", { name: "before" }).focus();
+    await user.tab();
+    expect(assign).toHaveFocus();
+    expect(assign).toHaveAccessibleDescription("It's already yours");
+    await user.keyboard("{Enter} ");
+    await user.tab();
+    expect(timer).toHaveFocus();
+    expect(timer).toHaveAccessibleDescription("Changes to iTop are switched off");
+    await user.keyboard("{Enter} ");
+    fireEvent.click(assign);
+    fireEvent.click(timer);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+});
+
 describe("Composer", () => {
   function Box({ onSend, sendDisabled = false }: { onSend: () => void; sendDisabled?: boolean }) {
     const [v, setV] = useState("");
@@ -267,7 +308,7 @@ describe("Composer", () => {
     await user.click(screen.getByRole("textbox", { name: "Public entry" }));
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect(onSend).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /Add to public log/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Add to public log/ })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("hands dropped files to the caller", () => {
