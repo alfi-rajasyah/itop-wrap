@@ -50,7 +50,9 @@ signed in, and the app signs you out by itself after 12 hours without use. Agree
   every intent from the UI and every native event except launch. Background loops don't go
   through the router, so they can't reset it. A check runs every 30 seconds while you're signed
   in; at 12 hours since the last use it stops and saves a running timer, then signs out with
-  the notice above.
+  the notice above. A use that comes after the limit has passed (the Mac slept through the
+  check) doesn't restart the countdown: it runs that same sign-out first and is answered as
+  signed out. Only one of the two (the check or a use) can start the sign-out.
 - `keychain.rs` keeps only what's needed to delete the old item at launch.
 - Copy changes: the sign-in line, the sign-out confirmation, README, SPEC.md, UX-FLOWS.md,
   DESIGN.md (Account tab).
