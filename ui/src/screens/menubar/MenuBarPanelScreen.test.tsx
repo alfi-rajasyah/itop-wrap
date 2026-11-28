@@ -118,10 +118,10 @@ describe('MenuBarPanelScreen (MB-7…16, KEY-8)', () => {
     const refresh = screen.getByRole('button', { name: 'Refresh' })
     const icon = refresh.innerHTML
     act(() => void mock.dispatch('menubar', { type: 'refresh' }))
-    await waitFor(() => expect(refresh).toBeDisabled())
+    await waitFor(() => expect(refresh).toHaveAttribute('aria-disabled', 'true'))
     expect(refresh.innerHTML).toBe(icon)
     await until(mock, 'menubar', (m) => !m.refreshing)
-    await waitFor(() => expect(refresh).toBeEnabled())
+    await waitFor(() => expect(refresh).not.toHaveAttribute('aria-disabled'))
     await backendDispatch(mock, 'timer', { type: 'start', ticketId: 'UserRequest::412' })
     const running = await section('Running')
     expect(await within(running).findByText(/^\d\d:\d\d:\d\d$/)).toBeInTheDocument()

@@ -1,4 +1,3 @@
-import { useEffect } from 'react'
 import {
   AttachmentChip,
   BuildingIcon,
@@ -16,6 +15,7 @@ import {
   UnassignedMark,
 } from '@/components/kit'
 import { useModel, type AgentChip, type Attachments, type DetailBody, type ListScope, type LogEntryView, type TicketDetailView } from '@/backend'
+import { isCommand, isModalOpen, useWindowKeyDown } from '@/lib/keys'
 import { DetailPlaceholder, InlineError, InlineLoading } from '@/lib/paneStates'
 import { DetailComposer } from './detail/DetailComposer'
 import { DetailHeader } from './detail/DetailHeader'
@@ -35,31 +35,18 @@ export default function TicketDetail({ scope }: { scope: 'mine' | 'team' }) {
 
   // ⌘T (KEY-4): only when the timer button is there, and not while a sheet is up.
   const timerToggle = detail?.type === 'ticket' && (detail.timerButton.type === 'running' || (detail.timerButton.type === 'start' && detail.timerButton.enabled))
-  useEffect(() => {
-    if (!timerToggle) return
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 't') return
-      if (document.querySelector('[aria-modal="true"]')) return
-      e.preventDefault()
-      void send({ type: 'toggleTimer' }).catch((error: unknown) => console.error('toggleTimer failed', error))
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [timerToggle, send])
-
   // ⌘E: Edit… (iTop Wrap addition), when the "…" menu offers it, not while a sheet is up.
   const canEdit = detail?.type === 'ticket' && detail.more.edit && detail.more.enabled
-  useEffect(() => {
-    if (!canEdit) return
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'e') return
-      if (document.querySelector('[aria-modal="true"]')) return
+  useWindowKeyDown((e) => {
+    if (isModalOpen()) return
+    if (timerToggle && isCommand(e, 't')) {
+      e.preventDefault()
+      void send({ type: 'toggleTimer' }).catch((error: unknown) => console.error('toggleTimer failed', error))
+    } else if (canEdit && isCommand(e, 'e')) {
       e.preventDefault()
       void send({ type: 'edit' }).catch((error: unknown) => console.error('edit failed', error))
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [canEdit, send])
+  }, Boolean(timerToggle || canEdit))
 
   if (!detail) return <div className="flex-1" />
   if (detail.type === 'none') return <DetailPlaceholder text={detail.placeholder} />

@@ -1,5 +1,6 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { blockClick, explainedDisabled } from "./disabled";
 import { Spinner } from "./Spinner";
 import { Tooltip, type TooltipSide } from "./Tooltip";
 
@@ -8,7 +9,9 @@ import { Tooltip, type TooltipSide } from "./Tooltip";
  * control radius, ink-2 → ink on hover) as used in Chat's header and
  * Sidebar Nav's controls. Always has an accessible name and a tooltip
  * (R-39). `variant="field"` is the header-control look: a filled
- * neutral chip beside the primary action (timer, More).
+ * neutral chip beside the primary action (timer, More). Disabled
+ * with a tooltip other than its label (usually why), it is
+ * aria-disabled and stays focusable, like Button.
  * ───────────────────────────────────────────────────────── */
 
 export type IconButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "aria-label"> & {
@@ -31,19 +34,23 @@ const SIZES = {
 };
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(function IconButton(
-  { label, icon, tooltip, tooltipSide, size = "md", variant = "quiet", busy, disabled, className, children, type = "button", ...props },
+  { label, icon, tooltip, tooltipSide, size = "md", variant = "quiet", busy, disabled, className, children, type = "button", onClick, ...props },
   ref,
 ) {
+  const describe = tooltip != null && tooltip !== label;
+  const explained = explainedDisabled(disabled, busy, describe ? tooltip : null);
   return (
-    <Tooltip content={tooltip ?? label} side={tooltipSide} describe={tooltip != null && tooltip !== label}>
+    <Tooltip content={tooltip ?? label} side={tooltipSide} describe={describe}>
       <button
         ref={ref}
         type={type}
         aria-label={label}
-        disabled={disabled || busy}
+        disabled={(disabled || busy) && !explained}
+        aria-disabled={explained || undefined}
+        onClick={explained ? blockClick : onClick}
         className={cn(
           "inline-flex shrink-0 items-center justify-center gap-1.5 transition-[background-color,color,transform] duration-150",
-          "active:scale-[0.94] disabled:pointer-events-none disabled:opacity-40",
+          "active:scale-[0.94] disabled:pointer-events-none disabled:opacity-40 aria-disabled:pointer-events-none aria-disabled:opacity-40",
           SIZES[size],
           children != null && "px-2",
           variant === "quiet"

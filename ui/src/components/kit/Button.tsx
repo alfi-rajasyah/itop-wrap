@@ -1,6 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { buttonVariants } from "@/components/atoms/Button";
 import { cn } from "@/lib/utils";
+import { blockClick, explainedDisabled } from "./disabled";
 import { Spinner } from "./Spinner";
 import { Tooltip } from "./Tooltip";
 
@@ -12,7 +13,10 @@ import { Tooltip } from "./Tooltip";
  *    sheet "Assign to me").
  *  - busy: a mini spinner in place of the icon; the button is
  *    disabled and keeps its width.
- *  - tooltip: shown even while disabled.
+ *  - tooltip: shown even while disabled. A disabled button with a
+ *    tooltip (usually why it's disabled) is aria-disabled instead of
+ *    disabled: it stays in the Tab order, so keyboard and VoiceOver
+ *    users reach the reason; clicks and Return/Space do nothing.
  *  - variant "danger": red filled, only for an action that can't be
  *    undone from the app (Resolve and Close).
  * "accent" and "success" from the atom are not exposed: blue and
@@ -43,22 +47,26 @@ export function kitButtonClass(variant: KitButtonVariant = "secondary", size: Ki
   return cn(
     buttonVariants({ variant: base, size: atomSize }),
     EXTRA[variant],
+    "aria-disabled:pointer-events-none aria-disabled:opacity-50",
     size === "block" && "h-9 w-full rounded-[10px] text-[13px] font-semibold",
     className,
   );
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = "secondary", size = "sm", icon, busy = false, tooltip, className, disabled, children, type = "button", ...props },
+  { variant = "secondary", size = "sm", icon, busy = false, tooltip, className, disabled, children, type = "button", onClick, ...props },
   ref,
 ) {
+  const explained = explainedDisabled(disabled, busy, tooltip);
   const button = (
     <button
       ref={ref}
       type={type}
-      disabled={disabled || busy}
+      disabled={(disabled || busy) && !explained}
+      aria-disabled={explained || undefined}
       aria-busy={busy || undefined}
       className={kitButtonClass(variant, size, className)}
+      onClick={explained ? blockClick : onClick}
       {...props}
     >
       {busy ? <Spinner size={13} /> : icon ? <span className="-ml-0.5 flex shrink-0 [&>svg]:size-[15px]">{icon}</span> : null}

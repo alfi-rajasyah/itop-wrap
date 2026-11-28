@@ -44,13 +44,22 @@ export function DetailComposer({ scope, ticketId, composer }: { scope: ListScope
       e.preventDefault()
       const text = e.clipboardData.getData('text/plain')
       const field = e.currentTarget
-      void send({ type: 'pasteFromClipboard' })
-        .then((result) => {
-          if (result !== 'text' || !text) return
-          field.focus()
-          document.execCommand('insertText', false, text)
-        })
-        .catch((error: unknown) => console.error('paste failed', error))
+      // After the round trip: only into this field (not whatever has the focus if the composer
+      // was replaced meanwhile), and also when Rust couldn't read the pasteboard.
+      const pasteText = () => {
+        if (!text || !field.isConnected) return
+        field.focus()
+        document.execCommand('insertText', false, text)
+      }
+      void send({ type: 'pasteFromClipboard' }).then(
+        (result) => {
+          if (result === 'text') pasteText()
+        },
+        (error: unknown) => {
+          console.error('paste failed', error)
+          pasteText()
+        },
+      )
       return
     }
     const pick = pickPasted(e.clipboardData)
