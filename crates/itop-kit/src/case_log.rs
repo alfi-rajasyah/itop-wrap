@@ -175,78 +175,11 @@ impl HtmlText {
             .to_string()
     }
 
-    /// Numeric (`&#39;`, `&#x41;`) and a fixed list of named entities; anything else stays as is.
+    /// Numeric (`&#39;`, `&#x41;`) and HTML 4's named entities (`crate::entities`); anything
+    /// else stays as is.
     pub(crate) fn decode_entities(s: &str) -> String {
-        let Some(re) = regex!(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);") else {
-            return s.to_string();
-        };
-        re.replace_all(s, |caps: &regex::Captures| {
-            let whole = caps.get(0).map_or("", |m| m.as_str());
-            let name = caps.get(1).map_or("", |m| m.as_str());
-            if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
-                && let Ok(n) = u32::from_str_radix(hex, 16)
-                && let Some(c) = char::from_u32(n)
-            {
-                return c.to_string();
-            }
-            // `UInt32(_:)` takes an optional sign; the pattern only lets digits through.
-            if let Some(dec) = name.strip_prefix('#')
-                && let Ok(n) = dec.parse::<u32>()
-                && let Some(c) = char::from_u32(n)
-            {
-                return c.to_string();
-            }
-            named_entity(name).map_or_else(|| whole.to_string(), str::to_string)
-        })
-        .into_owned()
+        crate::entities::decode_lenient(s)
     }
-}
-
-fn named_entity(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "amp" => "&",
-        "lt" => "<",
-        "gt" => ">",
-        "quot" => "\"",
-        "apos" => "'",
-        // A plain space in the Swift table (a literal U+00A0 is turned into one by `normalize`).
-        "nbsp" => " ",
-        "eacute" => "é",
-        "egrave" => "è",
-        "ecirc" => "ê",
-        "euml" => "ë",
-        "agrave" => "à",
-        "aacute" => "á",
-        "acirc" => "â",
-        "auml" => "ä",
-        "ccedil" => "ç",
-        "iuml" => "ï",
-        "icirc" => "î",
-        "ocirc" => "ô",
-        "ouml" => "ö",
-        "ugrave" => "ù",
-        "uuml" => "ü",
-        "ucirc" => "û",
-        "Eacute" => "É",
-        "Agrave" => "À",
-        "szlig" => "ß",
-        "ntilde" => "ñ",
-        "euro" => "€",
-        "copy" => "©",
-        "reg" => "®",
-        "deg" => "°",
-        "times" => "×",
-        "hellip" => "…",
-        "ndash" => "–",
-        "mdash" => "—",
-        "lsquo" => "‘",
-        "rsquo" => "’",
-        "ldquo" => "“",
-        "rdquo" => "”",
-        "laquo" => "«",
-        "raquo" => "»",
-        _ => return None,
-    })
 }
 
 /// The locale log dates are written in (Swift reads it from the `Calendar`). English only: the

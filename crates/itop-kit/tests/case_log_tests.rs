@@ -136,6 +136,28 @@ mod html_text_tests {
         }
     }
 
+    /// Not a Swift test: every HTML 4 named entity is decoded (accents, symbols, arrows,
+    /// Greek), including names with digits; unknown names and bad numbers stay as they are
+    #[test]
+    fn all_html4_entities() {
+        let cases = [
+            ("Gr&uuml;&szlig;e aus M&uuml;nchen", "Grüße aus München"),
+            ("Jos&eacute; Garc&iacute;a L&oacute;pez", "José García López"),
+            ("&Uuml;ber &Aring;sa &aring; &AElig;", "Über Åsa å Æ"),
+            ("&bull; one &rarr; two &larr; &harr;", "• one → two ← ↔"),
+            ("iTop&trade; &sect;3 &para; &micro;s", "iTop™ §3 ¶ µs"),
+            ("&frac12; &sup2; &there4; &plusmn;1", "½ ² ∴ ±1"),
+            ("&alpha;&Omega; &le; &ge; &ne; &infin;", "αΩ ≤ ≥ ≠ ∞"),
+            ("&euro;5 &pound;3 &yen;9 &cent;", "€5 £3 ¥9 ¢"),
+            ("&#x1F600; &#8364; &#X20AC;", "😀 € €"),
+            ("&Eacute;t&eacute; &oelig; &Scaron;", "Été œ Š"),
+            ("&bogus; &Rarr; &BULL;", "&bogus; &Rarr; &BULL;"),
+        ];
+        for (html, text) in cases {
+            assert_eq!(HtmlText::plain(html), text, "{html:?}");
+        }
+    }
+
     /// Your real description shape: a paragraph, a break and a non-breaking space
     #[test]
     fn real_description() {

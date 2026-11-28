@@ -8,6 +8,7 @@
 
 pub mod client;
 pub mod current_user;
+mod entities;
 pub mod error;
 pub mod json;
 pub mod oql;
