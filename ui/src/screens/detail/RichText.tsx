@@ -38,7 +38,7 @@ function Block({ block }: { block: RichBlock }) {
 }
 
 function open(url: string) {
-  openUrl(url).catch((error: unknown) => console.error('openUrl failed', error))
+  void openUrl(url)
 }
 
 function Run({ run }: { run: RichRun }) {

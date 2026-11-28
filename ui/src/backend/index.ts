@@ -155,9 +155,9 @@ export function useModelSelector<K extends ModelId, T>(model: K, select: (snapsh
   )
 }
 
-/** Opens an http, https or mailto URL in the default app. */
+/** Opens an http, https or mailto URL in the default app. A failure is logged, never thrown. */
 export function openUrl(url: string): Promise<void> {
-  return store.backend.native.openUrl(url)
+  return store.backend.native.openUrl(url).catch((error: unknown) => console.error('openUrl failed', error))
 }
 
 function toBase64(bytes: Uint8Array): string {

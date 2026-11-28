@@ -1,5 +1,5 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   MODEL_IDS,
   WORKSPACE_MODEL_IDS,
@@ -9,7 +9,7 @@ import {
   type SnapshotOf,
   type TicketDetailView,
 } from './contract'
-import { BackendError, fileToIntake, ModelStore, setStoreForTests, useModel } from './index'
+import { BackendError, fileToIntake, ModelStore, openUrl, setStoreForTests, useModel } from './index'
 import { MockBackend, mockOptionsFromSearch, type MockOptions } from './mock'
 
 const backends: MockBackend[] = []
@@ -323,5 +323,17 @@ describe('useModel', () => {
     })
     await waitFor(() => expect(result.current[0]?.selection).toBe('people'))
     expect(result.current[0]?.contentTitle).toBe('People')
+  })
+})
+
+describe('openUrl', () => {
+  it('logs a failure instead of rejecting, so callers can fire and forget', async () => {
+    const mock = makeMock()
+    setStoreForTests(new ModelStore(mock))
+    vi.spyOn(mock.native, 'openUrl').mockRejectedValue(new Error('no handler'))
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    await expect(openUrl('https://itop.example.com/')).resolves.toBeUndefined()
+    expect(log).toHaveBeenCalledWith('openUrl failed', expect.any(Error))
+    log.mockRestore()
   })
 })
