@@ -13,10 +13,21 @@ use async_trait::async_trait;
 use crate::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 
 /// One request the stub received.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` shows the body's length only: it is the urlencoded form with `auth_pwd`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecordedRequest {
     pub request: HttpRequest,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for RecordedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedRequest")
+            .field("request", &self.request)
+            .field("body", &crate::transport::BodyLength(self.body.len()))
+            .finish()
+    }
 }
 
 impl RecordedRequest {

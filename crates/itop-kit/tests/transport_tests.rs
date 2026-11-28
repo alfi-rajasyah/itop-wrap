@@ -179,6 +179,35 @@ mod request_encoding_tests {
         assert_eq!(json["user"].as_str(), Some("agent"));
         assert_eq!(json["password"].as_str(), Some("pw"));
     }
+
+    /// Debug output of a request shows the body's length, never the body (it holds auth_pwd)
+    #[tokio::test]
+    async fn debug_output_redacts_body() {
+        let stub = StubServer::new(StubReply::json(r#"{"code":0,"message":""}"#));
+        let client = ITopClient::new(
+            ServerAddress::new("itop.example.com").unwrap(),
+            Credentials::new("agent", "Hunter2-secret"),
+            stub.transport(),
+        );
+
+        client.check_credentials().await.unwrap();
+
+        let recorded = stub.requests().into_iter().next().expect("a request");
+        for text in [
+            format!("{recorded:?}"),
+            format!("{recorded:#?}"),
+            format!("{:?}", recorded.request),
+            format!("{:#?}", recorded.request),
+        ] {
+            assert!(!text.contains("Hunter2"), "password leaked: {text}");
+            assert!(!text.contains("auth_pwd"), "body leaked: {text}");
+            assert!(
+                text.contains(&format!("{} bytes", recorded.body.len())),
+                "body length missing: {text}"
+            );
+            assert!(text.contains("rest.php"), "url missing: {text}");
+        }
+    }
 }
 
 // MARK: - Responses and errors
