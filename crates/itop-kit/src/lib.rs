@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod client;
+mod concurrent;
 pub mod current_user;
 mod entities;
 pub mod error;

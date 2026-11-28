@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::client::{ITopClient, ITopObject};
+use crate::concurrent;
 use crate::config_item::{CMDBQueries, character_count};
 use crate::current_user::Team;
 use crate::error::{ITopError, is_swift_whitespace};
@@ -258,18 +259,27 @@ impl OrgService {
             OrgQueries::ORGANIZATIONS,
             &["name", "code"],
         ));
+        // The classes are requested at once (Swift: one after another); a failure is still
+        // reported in class order.
         let counts = async {
+            let tasks = TicketClass::ALL
+                .into_iter()
+                .map(|cls| {
+                    let client = self.client.clone();
+                    async move {
+                        client
+                            .send(RestOperation::get(
+                                cls.raw_value(),
+                                format!("SELECT {} WHERE {}", cls.raw_value(), TicketQueries::OPEN),
+                                &["org_id"],
+                            ))
+                            .await
+                    }
+                })
+                .collect();
             let mut counts: HashMap<String, i64> = HashMap::new();
-            for cls in TicketClass::ALL {
-                let r = self
-                    .client
-                    .send(RestOperation::get(
-                        cls.raw_value(),
-                        format!("SELECT {} WHERE {}", cls.raw_value(), TicketQueries::OPEN),
-                        &["org_id"],
-                    ))
-                    .await?;
-                for o in r.objects() {
+            for r in concurrent::in_order(tasks).await {
+                for o in r?.objects() {
                     let org = o
                         .fields
                         .get("org_id")
@@ -320,17 +330,46 @@ impl OrgService {
     }
 
     /// How many people and CIs an org has, for the org header's links.
+    ///
+    /// People (iTop Wrap change; Swift downloaded every id): one Person is asked for and the
+    /// total read from iTop's "Found: N", which counts every match whatever the limit (as
+    /// `people_page` relies on). Without that message, and with a Person back, the ids are
+    /// loaded and counted as before. CIs are still counted from their ids: a FunctionalCI query
+    /// can return several subclasses, and then the message gives per-class totals
+    /// ("Found: Server=4, VirtualMachine=3"), which `found()` doesn't read.
     pub async fn counts(&self, org_id: &str) -> Result<OrgCounts, ITopError> {
         let (Some(p), Some(c)) = (OrgQueries::people(org_id), OrgQueries::config_items(org_id))
         else {
             return Ok(OrgCounts::default());
         };
+        let people = async {
+            let first = self
+                .client
+                .send(RestOperation::Get {
+                    class_name: "Person".into(),
+                    key: p.clone(),
+                    output_fields: vec!["id".into()],
+                    limit: Some(1),
+                })
+                .await?;
+            let returned = first.objects().len() as i64;
+            match first.found() {
+                Some(total) => Ok::<i64, ITopError>(total.max(returned)),
+                None if returned == 0 => Ok(0),
+                None => Ok(self
+                    .client
+                    .send(RestOperation::get("Person", p, &["id"]))
+                    .await?
+                    .objects()
+                    .len() as i64),
+            }
+        };
         let (people, cis) = tokio::join!(
-            self.client.send(RestOperation::get("Person", p, &["id"])),
+            people,
             self.client
                 .send(RestOperation::get("FunctionalCI", c, &["id"])),
         );
-        let people = people?.objects().len() as i64;
+        let people = people?;
         let config_items = cis?.objects().len() as i64;
         Ok(OrgCounts {
             people,
@@ -417,18 +456,27 @@ impl OrgService {
         })
     }
 
+    /// The queries run at once (Swift: one after another); the tickets come in query order and
+    /// the first failure in query order is reported.
     async fn tickets(&self, queries: Vec<(TicketClass, String)>) -> Result<Vec<Ticket>, ITopError> {
+        let tasks = queries
+            .into_iter()
+            .map(|(cls, oql)| {
+                let client = self.client.clone();
+                async move {
+                    client
+                        .send(RestOperation::get(
+                            cls.raw_value(),
+                            oql,
+                            Ticket::LIST_FIELDS,
+                        ))
+                        .await
+                }
+            })
+            .collect();
         let mut all: Vec<Ticket> = Vec::new();
-        for (cls, oql) in queries {
-            let r = self
-                .client
-                .send(RestOperation::get(
-                    cls.raw_value(),
-                    oql,
-                    Ticket::LIST_FIELDS,
-                ))
-                .await?;
-            all.extend(r.objects().iter().filter_map(Ticket::from_object));
+        for r in concurrent::in_order(tasks).await {
+            all.extend(r?.objects().iter().filter_map(Ticket::from_object));
         }
         Ok(all)
     }

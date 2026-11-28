@@ -68,6 +68,130 @@ mod organization_tests {
         );
     }
 
+    /// Not a Swift test: the people count asks iTop for one Person and reads its "Found: N"
+    /// total; CIs are still counted from their ids (a FunctionalCI query's message gives
+    /// per-class totals, which `found()` doesn't read)
+    #[tokio::test]
+    async fn org_counts_read_the_people_total() {
+        let stub = StubServer::with_handler(|request| match request.class().as_deref() {
+            Some("Person") => StubReply::json(
+                r#"{"code":0,"message":"Found: 42","objects":{"Person::5":{"class":"Person","key":"5","code":0,"message":"","fields":{"id":"5"}}}}"#,
+            ),
+            Some("FunctionalCI") => objects("Server", &[("1", &[]), ("2", &[]), ("3", &[])]),
+            _ => StubReply::json(r#"{"code":11,"message":"x"}"#),
+        });
+
+        let counts = OrgService::new(client(&stub)).counts("7").await.unwrap();
+
+        assert_eq!((counts.people, counts.config_items), (42, 3));
+        let requests = stub.requests();
+        assert_eq!(requests.len(), 2);
+        let person = requests
+            .iter()
+            .find(|r| r.class().as_deref() == Some("Person"))
+            .unwrap()
+            .json_data();
+        assert_eq!(person["limit"], "1");
+        assert_eq!(person["key"], "SELECT Person WHERE org_id = 7");
+        let ci = requests
+            .iter()
+            .find(|r| r.class().as_deref() == Some("FunctionalCI"))
+            .unwrap()
+            .json_data();
+        assert!(ci.get("limit").is_none());
+    }
+
+    fn gated(stub: &StubServer, parallel: usize) -> ITopClient {
+        ITopClient::new(
+            ServerAddress::new("itop.example.com").unwrap(),
+            Credentials::new("agent", "pw"),
+            itop_kit::stub::Gate::new(stub, parallel),
+        )
+    }
+
+    /// Not a Swift test: the org list and the open-ticket counts of every class are requested
+    /// at once, not one class after another
+    #[tokio::test]
+    async fn organizations_query_concurrently() {
+        let stub = StubServer::with_handler(|request| match request.class().as_deref() {
+            Some("Organization") => objects("Organization", &[("1", &[("name", "Org A")])]),
+            Some("UserRequest") => objects("UserRequest", &[("10", &[("org_id", "1")])]),
+            Some("Incident") => objects("Incident", &[("20", &[("org_id", "1")])]),
+            _ => StubReply::json(r#"{"code":11,"message":"x"}"#),
+        });
+        let orgs = OrgService::new(gated(&stub, 3))
+            .organizations()
+            .await
+            .unwrap();
+        assert_eq!(orgs[0].open_count, 2);
+    }
+
+    /// Not a Swift test: an org's tickets of every class are requested at once, and still come
+    /// back in class order
+    #[tokio::test]
+    async fn open_tickets_query_concurrently() {
+        let stub = StubServer::with_handler(|request| match request.class().as_deref() {
+            Some("UserRequest") => objects("UserRequest", &[("10", &[("ref", "R-10")])]),
+            Some("Incident") => objects("Incident", &[("20", &[("ref", "I-20")])]),
+            _ => StubReply::json(r#"{"code":11,"message":"x"}"#),
+        });
+        let tickets = OrgService::new(gated(&stub, 2))
+            .open_tickets("7", &TicketScope::OPEN)
+            .await
+            .unwrap();
+        assert_eq!(
+            tickets.iter().map(|t| t.r#ref.as_str()).collect::<Vec<_>>(),
+            ["R-10", "I-20"]
+        );
+    }
+
+    /// When more than one class fails, the first class's error is the one reported
+    #[tokio::test]
+    async fn first_error_in_class_order_wins() {
+        let stub = StubServer::with_handler(|request| match request.class().as_deref() {
+            Some("UserRequest") => StubReply::json(r#"{"code":100,"message":"first"}"#),
+            Some("Incident") => StubReply::json(r#"{"code":101,"message":"second"}"#),
+            _ => objects("Organization", &[]),
+        });
+        let service = OrgService::new(client(&stub));
+        for result in [
+            service
+                .open_tickets("7", &TicketScope::OPEN)
+                .await
+                .map(|_| ()),
+            service.organizations().await.map(|_| ()),
+        ] {
+            assert_eq!(
+                result,
+                Err(itop_kit::ITopError::Server {
+                    code: 100,
+                    message: "first".into()
+                })
+            );
+        }
+    }
+
+    /// Not a Swift test: without a "Found: N" total the people are counted from a full list
+    #[tokio::test]
+    async fn org_counts_fall_back_without_a_total() {
+        let stub = StubServer::with_handler(|request| match request.class().as_deref() {
+            Some("Person") => objects("Person", &[("5", &[]), ("6", &[])]),
+            Some("FunctionalCI") => objects("Server", &[("1", &[])]),
+            _ => StubReply::json(r#"{"code":11,"message":"x"}"#),
+        });
+
+        let counts = OrgService::new(client(&stub)).counts("7").await.unwrap();
+
+        assert_eq!((counts.people, counts.config_items), (2, 1));
+        let limits: Vec<Option<String>> = stub
+            .requests()
+            .iter()
+            .filter(|r| r.class().as_deref() == Some("Person"))
+            .map(|r| r.json_data()["limit"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(limits, [Some("1".to_string()), None]);
+    }
+
     /// Organizations come with their open-ticket counts, sorted by name; counts only cover orgs iTop listed
     #[tokio::test]
     async fn counts() {

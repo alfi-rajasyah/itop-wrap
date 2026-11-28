@@ -387,74 +387,91 @@ impl TimeTracking {
 
     /// Total seconds spent per ticket id, everyone's time included. Tickets with no Activity are
     /// left out.
+    ///
+    /// Each ticket class's two queries run alongside the other class's (Swift: one class after
+    /// another); the first failure in class order is reported.
     pub async fn totals(&self, tickets: &[Ticket]) -> Result<HashMap<String, i64>, ITopError> {
+        let tasks: Vec<_> = TicketClass::ALL
+            .into_iter()
+            .filter_map(|cls| {
+                let keys: Vec<String> = tickets
+                    .iter()
+                    .filter(|t| t.ticket_class == cls && TicketWrites::is_id(&t.key))
+                    .map(|t| t.key.clone())
+                    .collect();
+                (!keys.is_empty()).then(|| Self::class_totals(self.client.clone(), cls, keys))
+            })
+            .collect();
         let mut result: HashMap<String, i64> = HashMap::new();
-        for cls in TicketClass::ALL {
-            let keys: Vec<&str> = tickets
-                .iter()
-                .filter(|t| t.ticket_class == cls && TicketWrites::is_id(&t.key))
-                .map(|t| t.key.as_str())
-                .collect();
-            if keys.is_empty() {
+        for part in crate::concurrent::in_order(tasks).await {
+            for (id, seconds) in part? {
+                *result.entry(id).or_insert(0) += seconds;
+            }
+        }
+        Ok(result)
+    }
+
+    /// `totals` for the tickets of one class; `keys` are ids (`is_id`).
+    async fn class_totals(
+        client: ITopClient,
+        cls: TicketClass,
+        keys: Vec<String>,
+    ) -> Result<HashMap<String, i64>, ITopError> {
+        let mut result: HashMap<String, i64> = HashMap::new();
+        let raw = cls.raw_value();
+        let activities = client
+            .send(RestOperation::get(
+                "Activity",
+                format!(
+                    "SELECT Activity WHERE obj_class = '{raw}' AND obj_id IN ({})",
+                    keys.join(",")
+                ),
+                &["obj_id"],
+            ))
+            .await?
+            .objects();
+        let mut ticket_for: HashMap<String, String> = HashMap::new();
+        for a in &activities {
+            let obj = a.fields.get("obj_id").and_then(|v| match v {
+                JsonValue::String(s) => Some(s.clone()),
+                other => other.int_value().map(|n| n.to_string()),
+            });
+            let Some(obj) = obj else { continue };
+            let id = format!("{raw}::{obj}");
+            ticket_for.insert(a.key.clone(), id.clone());
+            result.entry(id).or_insert(0);
+        }
+        let ids: Vec<&str> = activities
+            .iter()
+            .map(|a| a.key.as_str())
+            .filter(|k| TicketWrites::is_id(k))
+            .collect();
+        if ids.is_empty() {
+            return Ok(result);
+        }
+        let spent = client
+            .send(RestOperation::get(
+                "TimeSpent",
+                format!("SELECT TimeSpent WHERE activity_id IN ({})", ids.join(",")),
+                &["activity_id", "duration"],
+            ))
+            .await?
+            .objects();
+        for s in &spent {
+            let Some(id) = s
+                .fields
+                .get("activity_id")
+                .and_then(JsonValue::string_value)
+                .and_then(|a| ticket_for.get(a))
+            else {
                 continue;
-            }
-            let raw = cls.raw_value();
-            let activities = self
-                .client
-                .send(RestOperation::get(
-                    "Activity",
-                    format!(
-                        "SELECT Activity WHERE obj_class = '{raw}' AND obj_id IN ({})",
-                        keys.join(",")
-                    ),
-                    &["obj_id"],
-                ))
-                .await?
-                .objects();
-            let mut ticket_for: HashMap<String, String> = HashMap::new();
-            for a in &activities {
-                let obj = a.fields.get("obj_id").and_then(|v| match v {
-                    JsonValue::String(s) => Some(s.clone()),
-                    other => other.int_value().map(|n| n.to_string()),
-                });
-                let Some(obj) = obj else { continue };
-                let id = format!("{raw}::{obj}");
-                ticket_for.insert(a.key.clone(), id.clone());
-                result.entry(id).or_insert(0);
-            }
-            let ids: Vec<&str> = activities
-                .iter()
-                .map(|a| a.key.as_str())
-                .filter(|k| TicketWrites::is_id(k))
-                .collect();
-            if ids.is_empty() {
-                continue;
-            }
-            let spent = self
-                .client
-                .send(RestOperation::get(
-                    "TimeSpent",
-                    format!("SELECT TimeSpent WHERE activity_id IN ({})", ids.join(",")),
-                    &["activity_id", "duration"],
-                ))
-                .await?
-                .objects();
-            for s in &spent {
-                let Some(id) = s
-                    .fields
-                    .get("activity_id")
-                    .and_then(JsonValue::string_value)
-                    .and_then(|a| ticket_for.get(a))
-                else {
-                    continue;
-                };
-                // `Int(stringValue ?? "") ?? intValue ?? 0`.
-                let duration = s.fields.get("duration");
-                let seconds = swift_int(duration.and_then(JsonValue::string_value).unwrap_or(""))
-                    .or_else(|| duration.and_then(JsonValue::int_value))
-                    .unwrap_or(0);
-                *result.entry(id.clone()).or_insert(0) += seconds;
-            }
+            };
+            // `Int(stringValue ?? "") ?? intValue ?? 0`.
+            let duration = s.fields.get("duration");
+            let seconds = swift_int(duration.and_then(JsonValue::string_value).unwrap_or(""))
+                .or_else(|| duration.and_then(JsonValue::int_value))
+                .unwrap_or(0);
+            *result.entry(id.clone()).or_insert(0) += seconds;
         }
         Ok(result)
     }

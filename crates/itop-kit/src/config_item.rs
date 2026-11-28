@@ -499,21 +499,28 @@ impl CMDBService {
         refs
     }
 
+    /// One query per ticket class, sent at once (Swift: one after another); the tickets come
+    /// in class order and the first failure in class order is reported.
     pub async fn open_tickets(&self, ci_id: &str) -> Result<Vec<Ticket>, ITopError> {
+        let tasks = TicketClass::ALL
+            .into_iter()
+            .filter_map(|cls| CMDBQueries::open_tickets(cls, ci_id).map(|oql| (cls, oql)))
+            .map(|(cls, oql)| {
+                let client = self.client.clone();
+                async move {
+                    client
+                        .send(RestOperation::get(
+                            cls.raw_value(),
+                            oql,
+                            Ticket::LIST_FIELDS,
+                        ))
+                        .await
+                }
+            })
+            .collect();
         let mut all: Vec<Ticket> = Vec::new();
-        for cls in TicketClass::ALL {
-            let Some(oql) = CMDBQueries::open_tickets(cls, ci_id) else {
-                continue;
-            };
-            let response = self
-                .client
-                .send(RestOperation::get(
-                    cls.raw_value(),
-                    oql,
-                    Ticket::LIST_FIELDS,
-                ))
-                .await?;
-            all.extend(response.objects().iter().filter_map(Ticket::from_object));
+        for response in crate::concurrent::in_order(tasks).await {
+            all.extend(response?.objects().iter().filter_map(Ticket::from_object));
         }
         Ok(all)
     }

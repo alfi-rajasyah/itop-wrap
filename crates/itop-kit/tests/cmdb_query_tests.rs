@@ -237,4 +237,45 @@ mod ci_ticket_tests {
             None
         );
     }
+
+    fn ticket_reply(cls: &str, key: &str) -> StubReply {
+        StubReply::json(&format!(
+            r#"{{"code":0,"message":"","objects":{{"{cls}::{key}":{{"class":"{cls}","key":"{key}","code":0,"message":"","fields":{{"ref":"{cls}-{key}"}}}}}}}}"#
+        ))
+    }
+
+    /// Not a Swift test: both classes are requested at once, results still in class order
+    #[tokio::test]
+    async fn classes_query_concurrently() {
+        let stub = StubServer::with_handler(|r| match r.class().as_deref() {
+            Some("UserRequest") => ticket_reply("UserRequest", "10"),
+            _ => ticket_reply("Incident", "20"),
+        });
+        let client = ITopClient::new(
+            ServerAddress::new("itop.example.com").unwrap(),
+            Credentials::new("agent", "pw"),
+            itop_kit::stub::Gate::new(&stub, 2),
+        );
+        let tickets = CMDBService::new(client).open_tickets("55").await.unwrap();
+        assert_eq!(
+            tickets.iter().map(|t| t.r#ref.as_str()).collect::<Vec<_>>(),
+            ["UserRequest-10", "Incident-20"]
+        );
+    }
+
+    /// When both classes fail, the first class's error is the one reported
+    #[tokio::test]
+    async fn first_error_in_class_order_wins() {
+        let stub = StubServer::with_handler(|r| match r.class().as_deref() {
+            Some("UserRequest") => StubReply::json(r#"{"code":100,"message":"first"}"#),
+            _ => StubReply::json(r#"{"code":101,"message":"second"}"#),
+        });
+        assert_eq!(
+            CMDBService::new(client(&stub)).open_tickets("55").await,
+            Err(itop_kit::ITopError::Server {
+                code: 100,
+                message: "first".into()
+            })
+        );
+    }
 }

@@ -456,6 +456,65 @@ mod stopwatch_tests {
         );
     }
 
+    /// Not a Swift test: each ticket class's two queries run alongside the other class's
+    #[tokio::test]
+    async fn totals_query_classes_concurrently() {
+        let stub = StubServer::with_handler(|r| {
+            let key = r.json_data()["key"].as_str().unwrap_or("").to_string();
+            match (r.class().as_deref(), key.contains("Incident")) {
+                (Some("Activity"), false) => found("Activity", &[("1025", &[("obj_id", "7")])]),
+                (Some("Activity"), true) => found("Activity", &[("1026", &[("obj_id", "8")])]),
+                _ if key.contains("1025") => found(
+                    "TimeSpent",
+                    &[("1", &[("activity_id", "1025"), ("duration", "600")])],
+                ),
+                _ => found(
+                    "TimeSpent",
+                    &[("2", &[("activity_id", "1026"), ("duration", "60")])],
+                ),
+            }
+        });
+        let client = ITopClient::new(
+            ServerAddress::new("itop.example.com").unwrap(),
+            Credentials::new("a", "p"),
+            itop_kit::stub::Gate::new(&stub, 2),
+        );
+        let mut incident = ticket_key("8");
+        incident.ticket_class = TicketClass::Incident;
+        let totals = TimeTracking::new(client)
+            .totals(&[ticket_key("7"), incident.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            totals,
+            HashMap::from([(ticket_key("7").id(), 600), (incident.id(), 60)])
+        );
+    }
+
+    /// When both classes fail, the first class's error is the one reported
+    #[tokio::test]
+    async fn totals_first_error_in_class_order_wins() {
+        let stub = StubServer::with_handler(|r| {
+            let key = r.json_data()["key"].as_str().unwrap_or("").to_string();
+            if key.contains("Incident") {
+                StubReply::json(r#"{"code":101,"message":"second"}"#)
+            } else {
+                StubReply::json(r#"{"code":100,"message":"first"}"#)
+            }
+        });
+        let mut incident = ticket_key("8");
+        incident.ticket_class = TicketClass::Incident;
+        assert_eq!(
+            TimeTracking::new(client(&stub, None))
+                .totals(&[ticket_key("7"), incident])
+                .await,
+            Err(ITopError::Server {
+                code: 100,
+                message: "first".into()
+            })
+        );
+    }
+
     /// No tickets means no queries
     #[tokio::test]
     async fn empty() {
