@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, TimeZone, Utc};
 use itop_kit::stub::{RecordedRequest, StubReply, StubServer};
 use itop_kit::{
-    Credentials, CurrentUser, ITopClient, ServerAddress, Session, Team, Ticket, TicketClass,
+    Credentials, CurrentUser, HttpRequest, HttpResponse, ITopClient, ServerAddress, Session, Team,
+    Ticket, TicketClass, Transport, TransportError,
 };
 use serde_json::{Value, json};
 
@@ -335,12 +336,50 @@ impl FakeITop {
     }
 }
 
+/// A transport that sends through `inner` at once but, while closed, holds the answer back:
+/// a request still in flight when you sign out.
+pub struct Gate {
+    inner: Arc<dyn Transport>,
+    open: tokio::sync::watch::Sender<bool>,
+}
+
+impl Gate {
+    pub fn new(inner: Arc<dyn Transport>) -> Arc<Gate> {
+        Arc::new(Gate {
+            inner,
+            open: tokio::sync::watch::channel(true).0,
+        })
+    }
+
+    pub fn close(&self) {
+        self.open.send_replace(false);
+    }
+
+    pub fn open(&self) {
+        self.open.send_replace(true);
+    }
+}
+
+#[async_trait::async_trait]
+impl Transport for Gate {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        let mut open = self.open.subscribe();
+        let answer = self.inner.send(request).await;
+        let _ = open.wait_for(|o| *o).await;
+        answer
+    }
+}
+
 pub fn client(stub: &StubServer, writes: bool) -> ITopClient {
+    client_over(stub.transport(), writes)
+}
+
+pub fn client_over(transport: Arc<dyn Transport>, writes: bool) -> ITopClient {
     let server = ServerAddress::new("https://itop.example.com").expect("a valid test address");
     ITopClient::with_writes(
         server,
         Credentials::new("agent", "secret"),
-        stub.transport(),
+        transport,
         writes,
         None,
         writes,
@@ -350,6 +389,8 @@ pub fn client(stub: &StubServer, writes: bool) -> ITopClient {
 pub struct Harness {
     pub itop: Arc<FakeITop>,
     pub stub: StubServer,
+    /// Between the workspace and `stub`; open unless a test closes it.
+    pub gate: Arc<Gate>,
     pub ws: Workspace,
     pub native: Arc<FakeNative>,
     pub sink: Arc<RecordingSink>,
@@ -382,12 +423,13 @@ impl Harness {
     pub fn with(itop: FakeITop, setup: Setup) -> Harness {
         let itop = Arc::new(itop);
         let stub = itop.serve();
+        let gate = Gate::new(stub.transport());
         let native = Arc::new(FakeNative::new(now()));
         let sink = Arc::new(RecordingSink::default());
         let hub = Hub::new(sink.clone());
         let prefs = Arc::new(setup.prefs);
         let session = Arc::new(Session {
-            client: client(&stub, setup.writes),
+            client: client_over(gate.clone(), setup.writes),
             user: setup.user,
         });
         let ctx = ModelContext {
@@ -399,6 +441,7 @@ impl Harness {
         Harness {
             itop,
             stub,
+            gate,
             ws,
             native,
             sink,

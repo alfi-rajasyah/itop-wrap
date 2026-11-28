@@ -19,6 +19,7 @@ pub mod settings;
 pub mod sheets;
 pub mod shell;
 pub mod timer;
+pub mod timer_records;
 pub mod update;
 pub mod workspace;
 
