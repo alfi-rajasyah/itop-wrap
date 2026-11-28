@@ -439,7 +439,7 @@ impl Workspace {
                 resolve: super::sheets::ResolveAt::ALL
                     .map(|at| self.resolve_snapshot(&st, at, now)),
                 timer: self.timer_snapshot(&st, now),
-                menubar: self.menubar_snapshot(&st, now),
+                menubar: self.menubar_snapshot(&mut st, now),
                 update: self.update_snapshot(&st),
             }
         };
@@ -459,7 +459,7 @@ impl Workspace {
         hub.publish("timer", &snaps.timer);
         hub.publish("menubar", &snaps.menubar);
         hub.publish("update", &snaps.update);
-        self.update_tray_locked();
+        self.update_tray_locked(Some(&snaps.menubar));
     }
 
     /// The once-a-second part: the timer's counters and the menu bar.
@@ -470,15 +470,15 @@ impl Workspace {
         let _publishing = self.publishing();
         let now = self.now();
         let (timer, menubar) = {
-            let st = self.lock();
+            let mut st = self.lock();
             (
                 self.timer_snapshot(&st, now),
-                self.menubar_snapshot(&st, now),
+                self.menubar_snapshot(&mut st, now),
             )
         };
         self.0.ctx.hub.publish("timer", &timer);
         self.0.ctx.hub.publish("menubar", &menubar);
-        self.update_tray_locked();
+        self.update_tray_locked(Some(&menubar));
     }
 
     /// The tray title and label, from `Workspace.clock` like Swift's `MenuBarLabel`.
@@ -493,11 +493,13 @@ impl Workspace {
             return;
         }
         let _publishing = self.publishing();
-        self.update_tray_locked();
+        self.update_tray_locked(None);
     }
 
-    /// `update_tray` with the publishing lock already held.
-    fn update_tray_locked(&self) {
+    /// `update_tray` with the publishing lock already held. `published`: the menu bar snapshot
+    /// just published, which already carries the tray's text when it matches; then it isn't
+    /// built a second time.
+    fn update_tray_locked(&self, published: Option<&super::menubar::MenuBarSnapshot>) {
         if self.stopped() {
             return;
         }
@@ -513,10 +515,15 @@ impl Workspace {
         };
         if let Some((title, label)) = changed {
             self.0.ctx.native.set_tray(&title, &label);
+            if published
+                .is_some_and(|m| m.tray_title == title && m.tray_accessibility_label == label)
+            {
+                return;
+            }
             let now = self.now();
             let menubar = {
-                let st = self.lock();
-                self.menubar_snapshot(&st, now)
+                let mut st = self.lock();
+                self.menubar_snapshot(&mut st, now)
             };
             self.0.ctx.hub.publish("menubar", &menubar);
         }

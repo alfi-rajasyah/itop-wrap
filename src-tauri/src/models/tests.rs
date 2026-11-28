@@ -3204,6 +3204,55 @@ async fn poll_8_tray_ticks_every_second_with_a_timer() {
     h.ws.stop();
 }
 
+/// Not a Swift test: a clock tick with a timer running builds the menu bar snapshot once (the
+/// tray reuses it) and doesn't filter, group and sort My tickets again; only the running row's
+/// counter moves (MB-13), and the result is what a build from scratch gives.
+#[tokio::test(start_paused = true)]
+async fn mb_13_a_tick_builds_the_panel_once_and_only_moves_the_counter() {
+    use super::menubar::{MENU_LIST_BUILDS, MENU_SNAPSHOTS};
+    let count = |c: &'static std::thread::LocalKey<std::cell::Cell<usize>>| c.with(|n| n.get());
+    let h = Harness::new(FakeITop::with(vec![
+        ticket("1", "assigned", "7"),
+        ticket("2", "assigned", "7"),
+    ]));
+    h.load().await;
+    send(
+        &h,
+        "timer",
+        json!({"type": "start", "ticketId": "UserRequest::1"}),
+    )
+    .await
+    .expect("ok");
+    h.ws.publish();
+    let (lists, snaps) = (count(&MENU_LIST_BUILDS), count(&MENU_SNAPSHOTS));
+    for s in 1..=3 {
+        h.native.advance(chrono::Duration::seconds(1));
+        let now = h.ws.now();
+        h.ws.lock().clock = now;
+        h.ws.publish_live();
+        let m = h.hub.get("menubar");
+        let counter = format!("00:00:0{s}");
+        assert_eq!(m["trayTitle"], counter.as_str());
+        assert_eq!(
+            m["content"]["running"]["right"]["counter"],
+            counter.as_str()
+        );
+        assert_eq!(count(&MENU_SNAPSHOTS), snaps + s, "one build per tick");
+    }
+    assert_eq!(count(&MENU_LIST_BUILDS), lists, "the list wasn't rebuilt");
+    let from_scratch = {
+        let mut st = h.ws.lock();
+        st.menubar.built = None;
+        let now = h.ws.now();
+        serde_json::to_value(h.ws.menubar_snapshot(&mut st, now)).ok()
+    };
+    assert_eq!(from_scratch, Some(h.hub.get("menubar")));
+    send(&h, "menubar", json!({"type": "setQuery", "query": "zzz"}))
+        .await
+        .expect("ok");
+    assert_eq!(h.hub.get("menubar")["content"]["type"], "empty", "rebuilt");
+}
+
 // =============================================================================================
 // Native events
 // =============================================================================================
