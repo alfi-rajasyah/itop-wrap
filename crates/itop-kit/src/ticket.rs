@@ -157,3 +157,113 @@ pub(crate) fn local_to_utc<Z: TimeZone>(zone: &Z, naive: NaiveDateTime) -> Optio
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time_tracking::TimeFormat;
+    use chrono::{FixedOffset, MappedLocalTime, NaiveDate};
+
+    /// Paris in 2026 without a time-zone database: CET (+1), and CEST (+2) from
+    /// 29 March 01:00 UTC (02:00 local becomes 03:00) to 25 October 01:00 UTC (03:00 local
+    /// becomes 02:00 again).
+    #[derive(Clone, Copy, Debug)]
+    struct Paris2026;
+
+    fn utc(text: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
+    impl TimeZone for Paris2026 {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Paris2026
+        }
+
+        fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+            self.offset_from_local_datetime(&local.and_hms_opt(0, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(
+            &self,
+            local: &NaiveDateTime,
+        ) -> MappedLocalTime<FixedOffset> {
+            let fits = |o: FixedOffset| {
+                let at = *local - chrono::Duration::seconds(i64::from(o.local_minus_utc()));
+                self.offset_from_utc_datetime(&at) == o
+            };
+            let (cet, cest) = (
+                FixedOffset::east_opt(3600).unwrap(),
+                FixedOffset::east_opt(7200).unwrap(),
+            );
+            match (fits(cest), fits(cet)) {
+                (true, true) => MappedLocalTime::Ambiguous(cest, cet),
+                (true, false) => MappedLocalTime::Single(cest),
+                (false, true) => MappedLocalTime::Single(cet),
+                (false, false) => MappedLocalTime::None,
+            }
+        }
+
+        fn offset_from_utc_date(&self, utc: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, at: &NaiveDateTime) -> FixedOffset {
+            let summer = utc("2026-03-29 01:00:00") <= *at && *at < utc("2026-10-25 01:00:00");
+            FixedOffset::east_opt(if summer { 7200 } else { 3600 }).unwrap()
+        }
+    }
+
+    fn read(local: &str) -> DateTime<Utc> {
+        local_to_utc(&Paris2026, utc(local)).unwrap()
+    }
+
+    fn at(text: &str) -> DateTime<Utc> {
+        Utc.from_utc_datetime(&utc(text))
+    }
+
+    /// Ordinary times on either side of a change read with their own offset and write back
+    #[test]
+    fn ordinary_times_round_trip() {
+        for (local, expected) in [
+            ("2026-03-29 01:59:59", "2026-03-29 00:59:59"),
+            ("2026-03-29 03:00:00", "2026-03-29 01:00:00"),
+            ("2026-10-25 01:59:59", "2026-10-24 23:59:59"),
+            ("2026-10-25 03:00:00", "2026-10-25 02:00:00"),
+        ] {
+            assert_eq!(read(local), at(expected), "{local}");
+            assert_eq!(TimeFormat::itop_in(read(local), &Paris2026), local);
+        }
+    }
+
+    /// A time the spring change skips reads with the offset from before it (as ICU does), so it
+    /// is written back an hour later
+    #[test]
+    fn a_skipped_time_reads_with_the_earlier_offset() {
+        assert_eq!(read("2026-03-29 02:30:00"), at("2026-03-29 01:30:00"));
+        assert_eq!(
+            TimeFormat::itop_in(read("2026-03-29 02:30:00"), &Paris2026),
+            "2026-03-29 03:30:00"
+        );
+    }
+
+    /// A time the autumn change repeats reads as its first occurrence; both occurrences are
+    /// written the same way, so the second one reads back an hour early (iTop's dates carry no
+    /// zone)
+    #[test]
+    fn a_repeated_time_reads_as_its_first_occurrence() {
+        assert_eq!(read("2026-10-25 02:30:00"), at("2026-10-25 00:30:00"));
+        for instant in ["2026-10-25 00:30:00", "2026-10-25 01:30:00"] {
+            assert_eq!(
+                TimeFormat::itop_in(at(instant), &Paris2026),
+                "2026-10-25 02:30:00",
+                "{instant}"
+            );
+        }
+        assert_eq!(
+            read(&TimeFormat::itop_in(at("2026-10-25 01:30:00"), &Paris2026)),
+            at("2026-10-25 00:30:00")
+        );
+    }
+}

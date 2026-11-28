@@ -145,7 +145,15 @@ impl TimeFormat {
     /// A date as iTop writes it, in the Mac's time zone ("2026-11-11 09:30:00"), the inverse of
     /// `Ticket::parse_date`.
     pub fn itop(date: DateTime<Utc>) -> String {
-        date.with_timezone(&Local)
+        Self::itop_in(date, &Local)
+    }
+
+    /// `itop` in a given zone (for tests across DST changes).
+    pub(crate) fn itop_in<Z: TimeZone>(date: DateTime<Utc>, zone: &Z) -> String
+    where
+        Z::Offset: std::fmt::Display,
+    {
+        date.with_timezone(zone)
             .format("%Y-%m-%d %H:%M:%S")
             .to_string()
     }
