@@ -37,6 +37,24 @@ mod cmdb_search_tests {
         );
     }
 
+    /// Not a Swift test: `%`, `_` and `\` typed in the search are literal characters, not LIKE
+    /// wildcards or an escape that eats the closing `%`
+    #[test]
+    fn like_wildcards_are_literal() {
+        assert_eq!(
+            CMDBQueries::search("srv_01").as_deref(),
+            Some(r"SELECT FunctionalCI WHERE name LIKE '%srv\\_01%'")
+        );
+        assert_eq!(
+            CMDBQueries::search("100%").as_deref(),
+            Some(r"SELECT FunctionalCI WHERE name LIKE '%100\\%%'")
+        );
+        assert_eq!(
+            CMDBQueries::search(r"C:\").as_deref(),
+            Some(r"SELECT FunctionalCI WHERE name LIKE '%C:\\\\%'")
+        );
+    }
+
     /// Fewer than 2 characters doesn't search
     #[test]
     fn too_short() {
@@ -217,6 +235,47 @@ mod ci_ticket_tests {
         assert_eq!(
             CMDBQueries::open_tickets(TicketClass::Incident, "5 OR 1=1"),
             None
+        );
+    }
+
+    fn ticket_reply(cls: &str, key: &str) -> StubReply {
+        StubReply::json(&format!(
+            r#"{{"code":0,"message":"","objects":{{"{cls}::{key}":{{"class":"{cls}","key":"{key}","code":0,"message":"","fields":{{"ref":"{cls}-{key}"}}}}}}}}"#
+        ))
+    }
+
+    /// Not a Swift test: both classes are requested at once, results still in class order
+    #[tokio::test]
+    async fn classes_query_concurrently() {
+        let stub = StubServer::with_handler(|r| match r.class().as_deref() {
+            Some("UserRequest") => ticket_reply("UserRequest", "10"),
+            _ => ticket_reply("Incident", "20"),
+        });
+        let client = ITopClient::new(
+            ServerAddress::new("itop.example.com").unwrap(),
+            Credentials::new("agent", "pw"),
+            itop_kit::stub::Gate::new(&stub, 2),
+        );
+        let tickets = CMDBService::new(client).open_tickets("55").await.unwrap();
+        assert_eq!(
+            tickets.iter().map(|t| t.r#ref.as_str()).collect::<Vec<_>>(),
+            ["UserRequest-10", "Incident-20"]
+        );
+    }
+
+    /// When both classes fail, the first class's error is the one reported
+    #[tokio::test]
+    async fn first_error_in_class_order_wins() {
+        let stub = StubServer::with_handler(|r| match r.class().as_deref() {
+            Some("UserRequest") => StubReply::json(r#"{"code":100,"message":"first"}"#),
+            _ => StubReply::json(r#"{"code":101,"message":"second"}"#),
+        });
+        assert_eq!(
+            CMDBService::new(client(&stub)).open_tickets("55").await,
+            Err(itop_kit::ITopError::Server {
+                code: 100,
+                message: "first".into()
+            })
         );
     }
 }

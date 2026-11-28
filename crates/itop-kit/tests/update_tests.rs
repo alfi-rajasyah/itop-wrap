@@ -287,3 +287,55 @@ mod write_access_tests {
         assert!(session.client.can_create_tickets());
     }
 }
+
+// MARK: - Editing a ticket (not in Swift)
+
+mod ticket_edit_tests {
+    use super::*;
+    use itop_kit::ticket_edit::plain_text;
+
+    /// A ticket key that isn't a plain number never reaches the OQL
+    #[tokio::test]
+    async fn editable_refuses_an_odd_key() {
+        let stub = StubServer::new(ok());
+        let writes = TicketWrites::new(client(&stub, true, None));
+        assert_eq!(
+            writes.editable(&ticket_with("7 OR 1=1")).await,
+            Err(WriteError::Failure(Failure::InvalidChoice))
+        );
+        assert!(stub.requests().is_empty());
+        // A plain id still reads.
+        assert!(writes.editable(&ticket()).await.is_ok());
+        assert_eq!(
+            stub.requests()[0].json_data()["key"],
+            "SELECT UserRequest WHERE id = 7"
+        );
+    }
+
+    /// A plain description with any HTML 4 named entity is still text, so it stays editable
+    #[test]
+    fn named_entities_keep_a_description_editable() {
+        assert_eq!(
+            plain_text("<p>Jos&eacute; L&oacute;pez &rarr; M&uuml;nchen &bull; iTop&trade;</p>")
+                .as_deref(),
+            Some("José López → München • iTop™")
+        );
+        assert_eq!(
+            plain_text("&Aring;sa &frac12; &sup2;").as_deref(),
+            Some("Åsa ½ ²")
+        );
+    }
+
+    /// Formatting and images still lock it, whatever entities it has
+    #[test]
+    fn formatting_still_locks_it() {
+        for html in [
+            r#"<p>Jos&eacute; <img src="data:image/png;base64,AA=="></p>"#,
+            "<p><b>M&uuml;nchen</b></p>",
+            "<p>&bogus;</p>",
+            "<p>&#xD800;</p>",
+        ] {
+            assert_eq!(plain_text(html), None, "{html}");
+        }
+    }
+}

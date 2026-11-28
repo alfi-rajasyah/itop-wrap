@@ -102,6 +102,101 @@ async fn a_redirect_to_another_server_is_refused_and_the_password_stays_home() {
     elsewhere.verify().await;
 }
 
+/// Pins reqwest's behaviour (not a design choice of this crate): on 301/302/303 on the same
+/// server the POST is re-issued as a GET without a body, so the form (and the password) is not
+/// re-sent and the answer is whatever the server gives that GET.
+#[tokio::test]
+async fn a_301_302_or_303_on_the_same_server_becomes_a_bodiless_get() {
+    let server = MockServer::start().await;
+    for status in [301, 302, 303] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .and(path("/itop/webservices/rest.php"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("location", "/itop2/webservices/rest.php?version=1.4"),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/itop2/webservices/rest.php"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string(r#"{"code":3,"message":"Missing parameter 'json_data'"}"#),
+            )
+            .mount(&server)
+            .await;
+
+        let response = transport()
+            .send(HttpRequest {
+                method: "POST".into(),
+                url: format!("{}/itop/webservices/rest.php?version=1.4", server.uri()),
+                headers: vec![(
+                    "Content-Type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                )],
+                body: b"auth_user=agent&auth_pwd=secret&json_data=%7B%7D".to_vec(),
+            })
+            .await
+            .expect("the redirect is followed");
+        assert_eq!(response.status, 200, "HTTP {status}");
+
+        let received = server.received_requests().await.unwrap_or_default();
+        assert_eq!(received.len(), 2, "HTTP {status}");
+        let second = &received[1];
+        assert_eq!(second.method.as_str(), "GET", "HTTP {status}");
+        assert_eq!(second.url.path(), "/itop2/webservices/rest.php");
+        assert_eq!(second.url.query(), Some("version=1.4"));
+        assert!(
+            second.body.is_empty(),
+            "HTTP {status}: the form is not re-sent"
+        );
+
+        // Through the client, iTop's answer to that GET is what the caller gets.
+        assert_eq!(
+            client(&format!("{}/itop", server.uri()))
+                .send(RestOperation::ListOperations)
+                .await
+                .map(|_| ()),
+            Err(ITopError::Server {
+                code: 3,
+                message: "Missing parameter 'json_data'".into()
+            }),
+            "HTTP {status}"
+        );
+    }
+}
+
+/// 301/302/303 to another server are refused like 307/308, before anything is sent there.
+#[tokio::test]
+async fn a_301_302_or_303_to_another_server_is_refused() {
+    let elsewhere = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"code":0}"#))
+        .expect(0)
+        .mount(&elsewhere)
+        .await;
+    let server = MockServer::start().await;
+    for status in [301, 302, 303] {
+        server.reset().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).insert_header(
+                "location",
+                format!("{}/webservices/rest.php", elsewhere.uri()).as_str(),
+            ))
+            .mount(&server)
+            .await;
+        assert_eq!(
+            client(&server.uri())
+                .send(RestOperation::ListOperations)
+                .await,
+            Err(ITopError::UnexpectedResponse),
+            "HTTP {status}"
+        );
+    }
+    elsewhere.verify().await;
+}
+
 #[test]
 fn same_server_redirects() {
     use itop_kit::transport::is_same_server_redirect as same;

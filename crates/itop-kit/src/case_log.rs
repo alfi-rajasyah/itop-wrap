@@ -135,24 +135,47 @@ pub struct HtmlText;
 /// tag can only start one of the two names, one alternative per name matches the same text.
 pub(crate) const SCRIPT_STYLE: &str = r"(?is)<script\b.*?</script\s*>|<style\b.*?</style\s*>";
 
+/// HTML comments, dropped whole before anything else (iTop Wrap addition: in Swift the tags
+/// inside were removed and their text, such as Outlook's `<!--[if mso]><xml>…</xml><![endif]-->`
+/// settings, was shown). An unclosed `<!--` is left to the tag rules.
+pub(crate) const COMMENT: &str = r"(?s)<!--.*?-->";
+
+/// The rest of a tag after its name, up to its closing `>` (iTop Wrap addition; Swift's
+/// `[^>]*>` ended a tag at the first `>`). A `>` inside a quoted attribute value (`="…"` or
+/// `='…'`) doesn't end it. A quote that doesn't follow `=`, or that is never closed, is an
+/// ordinary character, so such a tag still ends at its first `>`, as before.
+macro_rules! tag_rest {
+    () => {
+        r#"(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*>"#
+    };
+}
+pub(crate) use tag_rest;
+
 impl HtmlText {
     pub fn plain(html: &str) -> String {
-        let mut s = replace_all(regex!(SCRIPT_STYLE), html, "");
-        s = replace_all(regex!(r"(?i)<img\b[^>]*>"), &s, "[Image]");
+        let mut s = replace_all(regex!(COMMENT), html, "");
+        s = replace_all(regex!(SCRIPT_STYLE), &s, "");
+        s = replace_all(regex!(concat!(r"(?i)<img\b", tag_rest!())), &s, "[Image]");
         s = replace_all(regex!(r"(?i)<br\s*/?>"), &s, "\n");
-        s = replace_all(regex!(r"(?i)<li\b[^>]*>"), &s, "\n• ");
+        s = replace_all(regex!(concat!(r"(?i)<li\b", tag_rest!())), &s, "\n• ");
         s = replace_all(
-            regex!(r"(?i)</?(p|h[1-6]|blockquote|figure|ul|ol|table|pre)\b[^>]*>"),
+            regex!(concat!(
+                r"(?i)</?(p|h[1-6]|blockquote|figure|ul|ol|table|pre)\b",
+                tag_rest!()
+            )),
             &s,
             "\n\n",
         );
         s = replace_all(
-            regex!(r"(?i)</?(div|tr|section|article|header|footer)\b[^>]*>"),
+            regex!(concat!(
+                r"(?i)</?(div|tr|section|article|header|footer)\b",
+                tag_rest!()
+            )),
             &s,
             "\n",
         );
-        s = replace_all(regex!(r"(?i)</?(td|th)\b[^>]*>"), &s, " ");
-        s = replace_all(regex!(r"<[^>]*>"), &s, "");
+        s = replace_all(regex!(concat!(r"(?i)</?(td|th)\b", tag_rest!())), &s, " ");
+        s = replace_all(regex!(concat!("<", tag_rest!())), &s, "");
         Self::normalize(&Self::decode_entities(&s))
     }
 
@@ -175,78 +198,11 @@ impl HtmlText {
             .to_string()
     }
 
-    /// Numeric (`&#39;`, `&#x41;`) and a fixed list of named entities; anything else stays as is.
+    /// Numeric (`&#39;`, `&#x41;`) and HTML 4's named entities (`crate::entities`); anything
+    /// else stays as is.
     pub(crate) fn decode_entities(s: &str) -> String {
-        let Some(re) = regex!(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z]+);") else {
-            return s.to_string();
-        };
-        re.replace_all(s, |caps: &regex::Captures| {
-            let whole = caps.get(0).map_or("", |m| m.as_str());
-            let name = caps.get(1).map_or("", |m| m.as_str());
-            if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
-                && let Ok(n) = u32::from_str_radix(hex, 16)
-                && let Some(c) = char::from_u32(n)
-            {
-                return c.to_string();
-            }
-            // `UInt32(_:)` takes an optional sign; the pattern only lets digits through.
-            if let Some(dec) = name.strip_prefix('#')
-                && let Ok(n) = dec.parse::<u32>()
-                && let Some(c) = char::from_u32(n)
-            {
-                return c.to_string();
-            }
-            named_entity(name).map_or_else(|| whole.to_string(), str::to_string)
-        })
-        .into_owned()
+        crate::entities::decode_lenient(s)
     }
-}
-
-fn named_entity(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "amp" => "&",
-        "lt" => "<",
-        "gt" => ">",
-        "quot" => "\"",
-        "apos" => "'",
-        // A plain space in the Swift table (a literal U+00A0 is turned into one by `normalize`).
-        "nbsp" => " ",
-        "eacute" => "é",
-        "egrave" => "è",
-        "ecirc" => "ê",
-        "euml" => "ë",
-        "agrave" => "à",
-        "aacute" => "á",
-        "acirc" => "â",
-        "auml" => "ä",
-        "ccedil" => "ç",
-        "iuml" => "ï",
-        "icirc" => "î",
-        "ocirc" => "ô",
-        "ouml" => "ö",
-        "ugrave" => "ù",
-        "uuml" => "ü",
-        "ucirc" => "û",
-        "Eacute" => "É",
-        "Agrave" => "À",
-        "szlig" => "ß",
-        "ntilde" => "ñ",
-        "euro" => "€",
-        "copy" => "©",
-        "reg" => "®",
-        "deg" => "°",
-        "times" => "×",
-        "hellip" => "…",
-        "ndash" => "–",
-        "mdash" => "—",
-        "lsquo" => "‘",
-        "rsquo" => "’",
-        "ldquo" => "“",
-        "rdquo" => "”",
-        "laquo" => "«",
-        "raquo" => "»",
-        _ => return None,
-    })
 }
 
 /// The locale log dates are written in (Swift reads it from the `Calendar`). English only: the

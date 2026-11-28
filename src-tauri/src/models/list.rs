@@ -670,6 +670,11 @@ impl Workspace {
             ListScope::Mine => self.0.tickets.load_mine(&me, &options_scope).await,
             ListScope::Team => self.0.tickets.load_team(&me, &options_scope).await,
         };
+        // Signed out meanwhile: the answer is the old session's, and acting on it could stop the
+        // timer (a prefs write and a save to iTop).
+        if self.stopped() {
+            return;
+        }
         match result {
             Ok(tickets) => {
                 let now = self.now();
@@ -698,7 +703,7 @@ impl Workspace {
                     }
                 }
                 self.publish();
-                if scope == ListScope::Mine {
+                if scope == ListScope::Mine && !self.stopped() {
                     self.timer_my_tickets_changed(&tickets).await;
                 }
                 let ws = self.clone();
@@ -723,7 +728,7 @@ impl Workspace {
         };
         self.publish();
         if again {
-            tokio::spawn(self.list_refresh(scope));
+            self.spawn(self.list_refresh(scope));
         }
     }
 

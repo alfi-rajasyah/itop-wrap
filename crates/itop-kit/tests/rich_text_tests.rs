@@ -228,6 +228,119 @@ mod rich_text_tests {
         assert!(RichText::parse("", BASE).is_empty());
         assert!(RichText::parse("<p> </p>", BASE).is_empty());
     }
+
+    /// Not a Swift test: `data-src` (lazy loading) is not `src`, so the real `src` decides
+    #[test]
+    fn data_src_is_not_src() {
+        let blocks = RichText::parse(
+            r#"<img data-src="https://cdn.example.net/x.png" src="data:image/png;base64,QUJD">"#,
+            BASE,
+        );
+        assert_eq!(blocks, [RichBlock::Image(RichImage::Data(b"ABC".to_vec()))]);
+        // Only a data-src: no image at all (nothing to show, nothing fetched).
+        assert!(
+            RichText::parse(r#"<img data-src="https://cdn.example.net/x.png">"#, BASE).is_empty()
+        );
+        // Same for links: data-href is not href.
+        assert_eq!(
+            RichText::parse(r#"<a data-href="https://evil.example/">x</a>"#, BASE),
+            [RichBlock::Text(vec![RichRun::text("x")])]
+        );
+    }
+
+    /// Not a Swift test: attribute names inside another attribute's quoted value are not read
+    #[test]
+    fn attributes_inside_quoted_values_are_ignored() {
+        // `width="10"` is the alt text, not a size: the image is unsized, so a chip.
+        assert_eq!(
+            RichText::parse(
+                r#"<img alt='width="10" height="10"' src="https://cdn.example.net/logo.png">"#,
+                BASE
+            ),
+            [RichBlock::Text(vec![RichRun::outside_image(
+                "https://cdn.example.net/logo.png"
+            )])]
+        );
+        // And a src inside the title is not the image.
+        assert_eq!(
+            RichText::parse(
+                r#"<img title=' src="https://cdn.example.net/t.png"' src="data:image/png;base64,QUJD">"#,
+                BASE
+            ),
+            [RichBlock::Image(RichImage::Data(b"ABC".to_vec()))]
+        );
+        // A `/` separates attributes too.
+        assert_eq!(
+            RichText::parse(r#"<img/src="data:image/png;base64,QUJD"/>"#, BASE),
+            [RichBlock::Image(RichImage::Data(b"ABC".to_vec()))]
+        );
+        // Names are matched whole and case-insensitively.
+        assert_eq!(
+            RichText::parse(r#"<A HREF="https://kb.example.com/1">kb</A>"#, BASE),
+            [RichBlock::Text(vec![RichRun::link(
+                "kb",
+                "https://kb.example.com/1"
+            )])]
+        );
+    }
+
+    /// Not a Swift test: a `>` inside a quoted attribute doesn't end the tag
+    #[test]
+    fn quoted_greater_than_stays_in_the_tag() {
+        assert_eq!(
+            RichText::parse(
+                r#"<p><img alt="a > b" src="https://cdn.example.net/a.png" width="16" height="16">Next</p>"#,
+                BASE
+            ),
+            [RichBlock::Text(vec![
+                RichRun::icon("https://cdn.example.net/a.png"),
+                RichRun::text("Next"),
+            ])]
+        );
+        assert_eq!(
+            RichText::parse(
+                r#"<a title="x>y" href="https://kb.example.com/1">kb</a>"#,
+                BASE
+            ),
+            [RichBlock::Text(vec![RichRun::link(
+                "kb",
+                "https://kb.example.com/1"
+            )])]
+        );
+        assert_eq!(HtmlText::plain(r#"<p title="1 > 0">Kept</p>"#), "Kept");
+        assert_eq!(
+            HtmlText::plain(r#"<img alt="a > b" src="x.png"> after"#),
+            "[Image] after"
+        );
+    }
+
+    /// Not a Swift test: comments, including Outlook's conditional ones, are dropped whole
+    #[test]
+    fn comments_are_dropped() {
+        let html = concat!(
+            "<p>Hello</p>",
+            "<!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:AllowPNG/>",
+            "</o:OfficeDocumentSettings><w:WordDocument>Normal false</w:WordDocument></xml><![endif]-->",
+            "<!-- a > b <a href=\"https://evil.example/\">hidden</a> -->",
+            "<p>World</p>"
+        );
+        assert_eq!(
+            RichText::parse(html, BASE),
+            [RichBlock::Text(vec![RichRun::text("Hello\n\nWorld")])]
+        );
+        assert_eq!(HtmlText::plain(html), "Hello\n\nWorld");
+    }
+
+    /// Not a Swift test: apostrophes in text, a stray `<` or an unbalanced quote in a tag read
+    /// as they did before quoted values were understood
+    #[test]
+    fn unbalanced_quotes_fall_back() {
+        assert_eq!(
+            HtmlText::plain("<p>it's <b>bold</b> it's 3 < 4</p>"),
+            "it's bold it's 3 < 4"
+        );
+        assert_eq!(HtmlText::plain(r#"<p title="open>Text</p>"#), "Text");
+    }
 }
 
 mod inline_image_tests {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Button, Checkbox, Tooltip } from '@/components/kit'
+import { Button, Checkbox, Tooltip, keepModalFocus } from '@/components/kit'
 
 /**
  * The full-size image viewer (DET-49): sized to the image within 1100 × 720 (at least
@@ -36,7 +36,7 @@ export function ImageViewer({ src, width, height, onClose }: { src: string; widt
       if (!items.length) return
       const first = items[0]!
       const last = items[items.length - 1]!
-      if (e.shiftKey && document.activeElement === first) {
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
         e.preventDefault()
         last.focus()
       } else if (!e.shiftKey && document.activeElement === last) {
@@ -47,15 +47,18 @@ export function ImageViewer({ src, width, height, onClose }: { src: string; widt
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div aria-hidden className="fixed inset-0 bg-[oklch(0.2_0.01_264/0.28)] dark:bg-[oklch(0_0_0/0.5)]" style={{ animation: 'fade-in 160ms ease-out both' }} />
+    // A click on the backdrop keeps the focus in the viewer (no click-to-close).
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" onMouseDown={keepModalFocus}>
+      <div aria-hidden onMouseDown={keepModalFocus} className="fixed inset-0 bg-[oklch(0.2_0.01_264/0.28)] dark:bg-[oklch(0_0_0/0.5)]" style={{ animation: 'fade-in 160ms ease-out both' }} />
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label="Image"
+        // Focusable, so a click on its padding lands here and not on <body>.
+        tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="relative flex flex-col gap-3 rounded-[14px] bg-surface p-4 text-ink shadow-overlay"
+        className="relative flex outline-none flex-col gap-3 rounded-[14px] bg-surface p-4 text-ink shadow-overlay"
         style={{ animation: 'pop-in 180ms cubic-bezier(0.23,1,0.32,1) both' }}
       >
         <div

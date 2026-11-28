@@ -1,6 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { ImageIntakeItem, IntentOf, ModelId, ResultOf, SnapshotOf } from './contract'
-import { createMockBackend, mockOptionsFromSearch } from './mock'
 import { createTauriBackend } from './tauri'
 import type { Backend } from './transport'
 
@@ -97,14 +96,16 @@ export class ModelStore {
   private readonly settingQueue = new Map<ModelId, Promise<void>>()
 }
 
-function selectBackend(): Backend {
+async function selectBackend(): Promise<Backend> {
   if (isTauri()) return createTauriBackend()
+  // Loaded only outside the app, so the mock (and its demo data) never loads in the Tauri windows.
+  const { createMockBackend, mockOptionsFromSearch } = await import('./mock')
   const search = typeof window !== 'undefined' ? window.location.search : ''
   return createMockBackend(mockOptionsFromSearch(search))
 }
 
 /** The app's backend: Tauri inside the app, the mock in a plain browser and in tests. */
-export const backend: Backend = selectBackend()
+export const backend: Backend = await selectBackend()
 
 let store = new ModelStore(backend)
 
@@ -129,16 +130,34 @@ export function useModel<K extends ModelId>(model: K): [SnapshotOf<K> | null, Se
     useCallback((listener: () => void) => current.watch(model, listener), [current, model]),
     () => current.read(model),
   )
-  const send = useCallback(
+  return [snapshot, useSend(model)]
+}
+
+/** The model's `send` without following its snapshot (no re-render on its pushes). */
+export function useSend<K extends ModelId>(model: K): Send<K> {
+  const current = store
+  return useCallback(
     <I extends IntentOf<K>>(intent: I) => current.dispatch<K, I>(model, intent),
     [current, model],
   ) as Send<K>
-  return [snapshot, send]
 }
 
-/** Opens an http, https or mailto URL in the default app. */
+/**
+ * One slice of a model: `useModelSelector('timer', (t) => t?.running?.clock ?? null)`. The
+ * component re-renders only when the selected value changes (`Object.is`), not on every push —
+ * so select a primitive, or something the snapshot keeps by identity.
+ */
+export function useModelSelector<K extends ModelId, T>(model: K, select: (snapshot: SnapshotOf<K> | null) => T): T {
+  const current = store
+  return useSyncExternalStore(
+    useCallback((listener: () => void) => current.watch(model, listener), [current, model]),
+    () => select(current.read(model)),
+  )
+}
+
+/** Opens an http, https or mailto URL in the default app. A failure is logged, never thrown. */
 export function openUrl(url: string): Promise<void> {
-  return store.backend.native.openUrl(url)
+  return store.backend.native.openUrl(url).catch((error: unknown) => console.error('openUrl failed', error))
 }
 
 function toBase64(bytes: Uint8Array): string {

@@ -51,7 +51,7 @@ describe('Assign sheet (section 6)', () => {
   it('"Assign to me" is disabled with "It\'s already yours" on your own ticket (ASG-7)', async () => {
     await openSheet('assign', 'R-000412')
     const dialog = await screen.findByRole('dialog', { name: 'Reassign R-000412' })
-    expect(within(dialog).getByRole('button', { name: 'Assign to me' })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: 'Assign to me' })).toHaveAttribute('aria-disabled', 'true')
   })
 
   it('shows the race error in the sheet (ASG-2, ASG-7)', async () => {

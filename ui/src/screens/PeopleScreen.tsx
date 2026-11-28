@@ -152,7 +152,7 @@ function PersonView({ person }: { person: PersonDetailView }) {
               />
               <ViewOptionsSummary className="mt-1" />
             </div>
-            <ViewMenu />
+            <ViewMenu placement="bottom-end" />
           </div>
           <TabPanel tabsId={tabsId} value={person.tab}>
             <TableStateView

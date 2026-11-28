@@ -207,6 +207,38 @@ describe('TicketDetail: header', () => {
     expect(await screen.findByRole('button', { name: 'Start timer' })).toBeInTheDocument()
   })
 
+  it('in the app, Ctrl+T / Ctrl+E stay text-editing keys; ⌘T / ⌘E still work', async () => {
+    const mock = startMock()
+    const spy = vi.spyOn(mock, 'dispatch')
+    renderDetail()
+    await selectTicket(mock, 'mine', 'R-000412')
+    const field = await screen.findByRole('textbox', { name: 'Public entry' })
+    const w = window as unknown as Record<string, unknown>
+    w.__TAURI_INTERNALS__ = {}
+    try {
+      // fireEvent returns false when the default action was prevented.
+      expect(fireEvent.keyDown(field, { key: 't', ctrlKey: true })).toBe(true)
+      expect(fireEvent.keyDown(field, { key: 'e', ctrlKey: true })).toBe(true)
+      expect(spy).not.toHaveBeenCalledWith('detail:mine', { type: 'toggleTimer' })
+      expect(spy).not.toHaveBeenCalledWith('detail:mine', { type: 'edit' })
+      expect(fireEvent.keyDown(field, { key: 't', metaKey: true })).toBe(false)
+      expect(spy).toHaveBeenCalledWith('detail:mine', { type: 'toggleTimer' })
+      expect(fireEvent.keyDown(field, { key: 'e', metaKey: true })).toBe(false)
+      expect(spy).toHaveBeenCalledWith('detail:mine', { type: 'edit' })
+    } finally {
+      delete w.__TAURI_INTERNALS__
+    }
+  })
+
+  it('in the browser mock, Ctrl stands in for ⌘ (Ctrl+E opens Edit…)', async () => {
+    const mock = startMock()
+    const spy = vi.spyOn(mock, 'dispatch')
+    renderDetail()
+    await selectTicket(mock, 'mine', 'R-000412')
+    expect(fireEvent.keyDown(document.body, { key: 'e', ctrlKey: true })).toBe(false)
+    expect(spy).toHaveBeenCalledWith('detail:mine', { type: 'edit' })
+  })
+
   it('shows the web stopwatch label instead of a button (TMR-19)', async () => {
     const mock = startMock()
     renderDetail()
@@ -219,10 +251,10 @@ describe('TicketDetail: header', () => {
     const mock = startMock({ readOnly: true })
     renderDetail()
     await selectTicket(mock, 'mine', 'R-000412')
-    expect(await screen.findByRole('button', { name: 'Resolve ticket' })).toBeDisabled()
+    expect(await screen.findByRole('button', { name: 'Resolve ticket' })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('textbox', { name: 'Public entry' })).toHaveAttribute('readonly')
     expect(screen.getByText('Adding entries is switched off in this build, so nothing is sent to iTop.')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add images' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Add images' })).toHaveAttribute('aria-disabled', 'true')
   })
 })
 
@@ -277,6 +309,11 @@ describe('TicketDetail: description, attachments and logs', () => {
     const viewer = await screen.findByRole('dialog', { name: 'Image' })
     expect(within(viewer).getByRole('checkbox', { name: 'Actual size' })).toBeInTheDocument()
     expect(within(viewer).getByRole('button', { name: 'Close' })).toHaveFocus()
+    // A click on the backdrop or the panel's padding doesn't drop the focus out of the viewer.
+    await userEvent.click(viewer.parentElement!.firstElementChild!)
+    expect(within(viewer).getByRole('button', { name: 'Close' })).toHaveFocus()
+    await userEvent.click(viewer)
+    expect(viewer.contains(document.activeElement)).toBe(true)
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Image' })).not.toBeInTheDocument()
   })
@@ -319,7 +356,7 @@ describe('TicketDetail: composer', () => {
     renderDetail()
     await selectTicket(mock, 'mine', 'R-000412')
     const box = await screen.findByRole('textbox', { name: 'Public entry' })
-    expect(screen.getByRole('button', { name: /Add to public log/ })).toBeDisabled()
+    expect(screen.getByRole('button', { name: /Add to public log/ })).toHaveAttribute('aria-disabled', 'true')
     await userEvent.type(box, 'Rebooted the gateway')
     await until(mock, 'detail:mine', (s) => s.type === 'ticket' && s.composer?.draft === 'Rebooted the gateway')
     expect(screen.getByRole('button', { name: /Add to public log/ })).toBeEnabled()
@@ -402,6 +439,41 @@ describe('TicketDetail: composer', () => {
       await waitFor(() => expect(exec).toHaveBeenCalledWith('insertText', false, 'vpn-gw-01.png'))
     } finally {
       delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+    }
+  })
+
+  it('in the app, a failed pasteboard read still pastes the text; a composer gone by then gets nothing', async () => {
+    const mock = startMock()
+    const view = renderDetail()
+    await selectTicket(mock, 'mine', 'R-000412')
+    const original = mock.dispatch.bind(mock)
+    let answer: (result: unknown) => void = () => {}
+    const spy = vi.spyOn(mock, 'dispatch')
+    const exec = vi.fn(() => true)
+    Object.defineProperty(document, 'execCommand', { value: exec, configurable: true })
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    ;(window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {}
+    try {
+      const paste = async () =>
+        fireEvent.paste(await screen.findByRole('textbox', { name: 'Public entry' }), {
+          clipboardData: { files: [], types: ['text/plain'], getData: () => 'hello' },
+        })
+      spy.mockImplementation(((model, intent) =>
+        intent.type === 'pasteFromClipboard' ? Promise.reject(new Error('pasteboard')) : original(model, intent)) as typeof mock.dispatch)
+      await paste()
+      await waitFor(() => expect(exec).toHaveBeenCalledWith('insertText', false, 'hello'))
+      expect(log).toHaveBeenCalledWith('paste failed', expect.any(Error))
+
+      exec.mockClear()
+      spy.mockImplementation(((model, intent) =>
+        intent.type === 'pasteFromClipboard' ? new Promise<never>((resolve) => (answer = resolve as (result: unknown) => void)) : original(model, intent)) as typeof mock.dispatch)
+      await paste()
+      view.unmount()
+      await act(async () => answer('text'))
+      expect(exec).not.toHaveBeenCalled()
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__
+      log.mockRestore()
     }
   })
 

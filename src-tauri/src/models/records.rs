@@ -448,6 +448,13 @@ pub fn inline_image_src(id: &str) -> String {
     format!("itop://localhost/inline-image/{id}")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times [`rich_content`] parsed on this thread (the detail keeps what it
+    /// parsed, see `RichCache`).
+    pub(crate) static RICH_CONTENT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `RichTextView` (W/RichTextView.swift:15-66): parsed blocks, or the plain text when the parse
 /// yields nothing (DET-50).
 pub fn rich_content(
@@ -456,6 +463,8 @@ pub fn rich_content(
     base: &str,
     ticket_web_url: Option<&str>,
 ) -> RichContent {
+    #[cfg(test)]
+    RICH_CONTENT_BUILDS.with(|n| n.set(n.get() + 1));
     let blocks = html.map(|h| RichText::parse(h, base)).unwrap_or_default();
     if blocks.is_empty() {
         return RichContent {

@@ -248,6 +248,53 @@ mod assign_to_me_tests {
         assert_eq!(stub.requests().len(), 1, "no stimulus after the check");
     }
 
+    /// Not a Swift test: an agent id iTop sends as a number counts too, so a numeric id can't
+    /// skip the "already taken" check
+    #[tokio::test]
+    async fn race_with_a_numeric_agent_id() {
+        let stub = StubServer::with_handler(|r| {
+            if is_get(r) {
+                StubReply::json(
+                    r#"{"code":0,"message":"Found: 1","objects":{"UserRequest::7":{"class":"UserRequest","key":"7","code":0,"message":"","fields":{"agent_id":9,"agent_id_friendlyname":"Agent 2","status":"assigned"}}}}"#,
+                )
+            } else {
+                ok()
+            }
+        });
+        assert_eq!(
+            TicketWrites::new(client(&stub, None))
+                .assign_to_me(&ts("escalated_tto"), &me())
+                .await,
+            Err(WriteError::Failure(Failure::AlreadyTaken {
+                by: "Agent 2".into()
+            }))
+        );
+        assert_eq!(stub.requests().len(), 1, "no stimulus after the check");
+    }
+
+    /// Not a Swift test: my own numeric id, or a numeric 0, still lets me take it
+    #[tokio::test]
+    async fn numeric_free_or_mine_is_assigned() {
+        for agent in ["0", "2"] {
+            let stub = StubServer::with_handler(move |r| {
+                if is_get(r) {
+                    StubReply::json(&format!(
+                        r#"{{"code":0,"message":"Found: 1","objects":{{"UserRequest::7":{{"class":"UserRequest","key":"7","code":0,"message":"","fields":{{"agent_id":{agent},"agent_id_friendlyname":"","status":"assigned"}}}}}}}}"#
+                    ))
+                } else {
+                    ok()
+                }
+            });
+            TicketWrites::new(client(&stub, None))
+                .assign_to_me(&ts("escalated_tto"), &me())
+                .await
+                .unwrap();
+            let r = stub.requests().last().unwrap().json_data();
+            assert_eq!(r["operation"], "core/apply_stimulus", "{agent}");
+            assert_eq!(r["stimulus"], "ev_reassign", "{agent}");
+        }
+    }
+
     /// Without a team, Assign to me explains instead of guessing
     #[tokio::test]
     async fn no_team() {

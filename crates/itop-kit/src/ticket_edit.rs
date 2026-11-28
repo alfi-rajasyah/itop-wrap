@@ -50,6 +50,10 @@ impl TicketWrites {
 
     /// Reads the ticket's editable fields fresh from iTop.
     pub async fn editable(&self, ticket: &Ticket) -> Result<EditableTicket, WriteError> {
+        // Only a plain id goes into the OQL, as in `assign_to_me`.
+        if !Self::is_id(&ticket.key) {
+            return Err(Failure::InvalidChoice.into());
+        }
         let cls = ticket.ticket_class.raw_value();
         let response = self
             .client
@@ -214,38 +218,10 @@ pub fn plain_text(html: &str) -> Option<String> {
     Some(out.trim().to_owned())
 }
 
-/// `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`/`&apos;`, `&nbsp;` and numeric references; an
-/// unknown named reference means the text isn't plain.
+/// Numeric references and HTML 4's named entities (`crate::entities`); an unknown named
+/// reference means the text isn't plain.
 fn decode_entities(text: &str) -> Option<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('&') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let Some(end) = after.find(';').filter(|e| *e <= 10) else {
-            out.push('&');
-            rest = after;
-            continue;
-        };
-        let name = &after[..end];
-        let ch = match name {
-            "amp" => '&',
-            "lt" => '<',
-            "gt" => '>',
-            "quot" => '"',
-            "apos" | "#39" => '\'',
-            "nbsp" => ' ',
-            n if n.starts_with("#x") || n.starts_with("#X") => {
-                char::from_u32(u32::from_str_radix(&n[2..], 16).ok()?)?
-            }
-            n if n.starts_with('#') => char::from_u32(n[1..].parse().ok()?)?,
-            _ => return None,
-        };
-        out.push(ch);
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    Some(out)
+    crate::entities::decode_strict(text)
 }
 
 #[cfg(test)]

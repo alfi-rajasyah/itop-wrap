@@ -54,7 +54,7 @@ export function TableStateView({
         <div className="flex flex-col gap-3">
           <TicketTable columns={columns} groups={groups} label={label} onOpen={(id) => onOpen({ ticketId: id, ref: refs.get(id) ?? '' })} />
           <div className="flex justify-center">
-            <SnapshotPager pager={table.pager} onPage={onPage} />
+            <SnapshotPager pager={table.pager} onPage={onPage} size="table" />
           </div>
         </div>
       )

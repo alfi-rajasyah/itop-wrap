@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # The app is macOS only (AppKit, Security framework), so the Rust crates only build there.
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      # Rust is the runner's stable toolchain (README: Rust 1.96+).
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install the UI's packages
+        run: npm --prefix ui ci
+
+      - name: Build the UI
+        run: npm --prefix ui run build
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --workspace --locked
+
+      # Regenerates the TypeScript bindings from Rust, then checks the UI against them.
+      - name: Typecheck the UI against the Rust contract
+        run: npm --prefix ui run typecheck
+
+      - name: Lint the UI
+        run: npm --prefix ui run lint
+
+      - name: UI tests
+        run: npm --prefix ui test

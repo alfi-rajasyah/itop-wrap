@@ -41,8 +41,10 @@ export function Tooltip({
   children: ReactNode;
   side?: TooltipSide;
   className?: string;
-  /** Add aria-describedby to the child. Turn off when the tooltip only repeats the
-   *  child's accessible name (icon buttons), so screen readers don't say it twice. */
+  /** Describe the child with the tooltip text (aria-describedby to a hidden copy that is
+   *  always there, so the text reaches VoiceOver whether or not the tooltip shows). Turn off
+   *  when the tooltip only repeats the child's accessible name (icon buttons), so screen
+   *  readers don't say it twice. */
   describe?: boolean;
 }) {
   const id = useId();
@@ -97,12 +99,10 @@ export function Tooltip({
     setPos({ top, left, side: s });
   }, [open, side, content]);
 
-  const child =
-    describe && content && isValidElement(children)
-      ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, {
-          "aria-describedby": open ? id : undefined,
-        })
-      : children;
+  const described = describe && !!content && isValidElement(children);
+  const child = described
+    ? cloneElement(children as ReactElement<{ "aria-describedby"?: string }>, { "aria-describedby": id })
+    : children;
 
   return (
     <span
@@ -120,11 +120,15 @@ export function Tooltip({
       onBlur={hide}
     >
       {child}
+      {described ? (
+        <span id={id} hidden>
+          {content}
+        </span>
+      ) : null}
       {open && content && typeof document !== "undefined"
         ? createPortal(
             <div
               ref={tipRef}
-              id={id}
               role="tooltip"
               className="pointer-events-none fixed z-[70] max-w-[280px] rounded-[8px] px-2 py-1 text-[11.5px] leading-[1.35] shadow-overlay"
               style={{

@@ -1,4 +1,4 @@
-import { useModel } from '@/backend'
+import { useModelSelector, useSend } from '@/backend'
 import { NoticeBanner, StopwatchIcon } from '@/components/kit'
 
 /**
@@ -7,15 +7,17 @@ import { NoticeBanner, StopwatchIcon } from '@/components/kit'
  * (LIST-69) and in the menu bar panel (MB-9).
  */
 export function TimerNotice({ className }: { className?: string }) {
-  const [timer, send] = useModel('timer')
-  const notice = timer?.notice
-  if (!timer || !notice) return null
+  // Selected, not the whole model: the timer is re-emitted every second while it runs.
+  const send = useSend('timer')
+  const notice = useModelSelector('timer', (timer) => timer?.notice ?? null)
+  const saving = useModelSelector('timer', (timer) => timer?.saving ?? false)
+  if (!notice) return null
   return (
     <NoticeBanner
       tone={notice.isError ? 'error' : 'info'}
       icon={<StopwatchIcon />}
       onRetry={notice.canRetry ? () => void send({ type: 'retry' }) : undefined}
-      retryDisabled={timer.saving}
+      retryDisabled={saving}
       onDismiss={() => void send({ type: 'clearNotice' })}
       dismissLabel={notice.dismissLabel}
       className={className}

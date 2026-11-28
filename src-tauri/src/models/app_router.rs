@@ -72,9 +72,30 @@ struct RouterInner {
     settings: Settings,
     workspace: Mutex<Option<Workspace>>,
     /// When you last used the app (wall clock, `Native::now()`), while signed in.
-    last_use: Mutex<Option<DateTime<Utc>>>,
+    last_use: Mutex<LastUse>,
     /// The idle check, while signed in.
     idle_check: Mutex<Option<AbortHandle>>,
+}
+
+/// The countdown to signing out after 12 hours without use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastUse {
+    /// Signed out: nothing to count.
+    Off,
+    Since(DateTime<Utc>),
+    /// The limit passed and the idle sign-out has begun (claimed once, by the check or a use).
+    SigningOut,
+}
+
+/// What a use found (see [`AppRouter::used`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// Counted (or signed out, where there's nothing to count).
+    Counted,
+    /// Too late: the limit had passed, so this use must run the idle sign-out.
+    Expired,
+    /// The idle sign-out is under way.
+    SigningOut,
 }
 
 /// Routes intents to the models, serves the `itop://` assets and handles native events.
@@ -105,7 +126,7 @@ impl AppRouter {
             settings,
             session: Mutex::new(session),
             workspace: Mutex::new(None),
-            last_use: Mutex::new(None),
+            last_use: Mutex::new(LastUse::Off),
             idle_check: Mutex::new(None),
         }));
         router.publish_session();
@@ -156,7 +177,7 @@ impl AppRouter {
 
     // MARK: Sign out after 12 hours without use
 
-    fn last_use(&self) -> MutexGuard<'_, Option<DateTime<Utc>>> {
+    fn last_use(&self) -> MutexGuard<'_, LastUse> {
         self.0.last_use.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -164,16 +185,44 @@ impl AppRouter {
         self.0.idle_check.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// You did something: the countdown starts again. Signed out, there's nothing to count.
-    fn used(&self) {
+    /// You did something: the countdown starts again. Signed out, there's nothing to count. If
+    /// the limit has already passed (the Mac slept through the 30 s check), it doesn't count:
+    /// the caller signs out instead.
+    fn used(&self) -> Use {
+        let now = self.0.native.now();
         let mut last = self.last_use();
-        if last.is_some() {
-            *last = Some(self.0.native.now());
+        match *last {
+            LastUse::Off => Use::Counted,
+            LastUse::SigningOut => Use::SigningOut,
+            LastUse::Since(at) if now - at >= chrono::Duration::hours(IDLE_LIMIT_HOURS) => {
+                *last = LastUse::SigningOut;
+                Use::Expired
+            }
+            LastUse::Since(_) => {
+                *last = LastUse::Since(now);
+                Use::Counted
+            }
+        }
+    }
+
+    /// Counts a use from a window or a native event. Returns false when you're past the limit:
+    /// the idle sign-out has run (or is running), and what you did is answered as signed out.
+    async fn admit(&self) -> bool {
+        match self.used() {
+            Use::Counted => true,
+            Use::SigningOut => false,
+            Use::Expired => {
+                if let Some(check) = self.idle_check().take() {
+                    check.abort();
+                }
+                self.sign_out_idle().await;
+                false
+            }
         }
     }
 
     fn start_idle_check(&self) {
-        *self.last_use() = Some(self.0.native.now());
+        *self.last_use() = LastUse::Since(self.0.native.now());
         let router = self.clone();
         let handle = tokio::spawn(async move { router.idle_loop().await }).abort_handle();
         if let Some(old) = self.idle_check().replace(handle) {
@@ -182,7 +231,7 @@ impl AppRouter {
     }
 
     fn stop_idle_check(&self) {
-        *self.last_use() = None;
+        *self.last_use() = LastUse::Off;
         if let Some(handle) = self.idle_check().take() {
             handle.abort();
         }
@@ -191,10 +240,21 @@ impl AppRouter {
     async fn idle_loop(&self) {
         loop {
             tokio::time::sleep(IDLE_CHECK).await;
-            let Some(last) = *self.last_use() else {
-                return;
+            let expired = {
+                let mut last = self.last_use();
+                match *last {
+                    LastUse::Off | LastUse::SigningOut => return,
+                    LastUse::Since(at) => {
+                        let expired =
+                            self.0.native.now() - at >= chrono::Duration::hours(IDLE_LIMIT_HOURS);
+                        if expired {
+                            *last = LastUse::SigningOut;
+                        }
+                        expired
+                    }
+                }
             };
-            if self.0.native.now() - last >= chrono::Duration::hours(IDLE_LIMIT_HOURS) {
+            if expired {
                 // This task ends here; signing out mustn't abort it halfway.
                 self.idle_check().take();
                 self.sign_out_idle().await;
@@ -426,7 +486,8 @@ impl Router for AppRouter {
             return Err(AppError::unknown_model(model));
         }
         // Every intent comes from something you did in a window (the UI has no timers of its own).
-        self.used();
+        // Past the limit, it's answered as signed out after the idle sign-out.
+        let admitted = self.admit().await;
         if model == "session" {
             // serde's message can quote the value it refused, which may be the password.
             let intent = serde_json::from_value(intent)
@@ -437,7 +498,7 @@ impl Router for AppRouter {
             self.0.settings.dispatch(decode(intent)?);
             return Ok(Value::Null);
         }
-        let Some(ws) = self.workspace() else {
+        let Some(ws) = self.workspace().filter(|_| admitted) else {
             return Err(AppError::not_signed_in());
         };
         route_workspace(&ws, model, intent).await
@@ -472,10 +533,8 @@ impl Router for AppRouter {
     }
 
     async fn native_event(&self, event: NativeEvent) {
-        if event != NativeEvent::Launched {
-            self.used();
-        }
-        let ws = self.workspace();
+        let admitted = event == NativeEvent::Launched || self.admit().await;
+        let ws = self.workspace().filter(|_| admitted);
         match event {
             NativeEvent::Launched => {
                 if !matches!(self.session().state, SessionState::SignedIn(_)) {

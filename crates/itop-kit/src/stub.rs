@@ -13,10 +13,21 @@ use async_trait::async_trait;
 use crate::transport::{HttpRequest, HttpResponse, Transport, TransportError};
 
 /// One request the stub received.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` shows the body's length only: it is the urlencoded form with `auth_pwd`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RecordedRequest {
     pub request: HttpRequest,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for RecordedRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecordedRequest")
+            .field("request", &self.request)
+            .field("body", &crate::transport::BodyLength(self.body.len()))
+            .finish()
+    }
 }
 
 impl RecordedRequest {
@@ -193,6 +204,35 @@ impl Transport for StubServer {
                 body,
             }),
         }
+    }
+}
+
+/// Not in Swift: a transport in front of a [`StubServer`] that holds every request until
+/// `parallel` of them are waiting together, then lets them through, to test that requests are
+/// sent concurrently. A request that waits longer than two seconds fails with `timedOut`, so
+/// code that sends one request after another fails instead of hanging.
+pub struct Gate {
+    stub: StubServer,
+    barrier: tokio::sync::Barrier,
+}
+
+impl Gate {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(stub: &StubServer, parallel: usize) -> Arc<dyn Transport> {
+        Arc::new(Gate {
+            stub: stub.clone(),
+            barrier: tokio::sync::Barrier::new(parallel),
+        })
+    }
+}
+
+#[async_trait]
+impl Transport for Gate {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        tokio::time::timeout(std::time::Duration::from_secs(2), self.barrier.wait())
+            .await
+            .map_err(|_| TransportError::new(crate::transport::url_error::TIMED_OUT))?;
+        self.stub.send(request).await
     }
 }
 

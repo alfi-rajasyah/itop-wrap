@@ -2,6 +2,12 @@
 
 Status: APPROVED 2026-11-10; delivered as v1.0.0, signed off 2026-11-11
 
+> **Historical.** This is the spec of the first version, written in Swift. The app was rewritten in
+> Rust (Tauri) with a React UI since, so the Tech Stack, Commands, Project Structure, Code Style
+> and Testing Strategy sections below describe code that is no longer here; the user stories and
+> Boundaries still hold. For how the app is built and tested today see [README.md](README.md) and
+> [docs/rewrite/](docs/rewrite/).
+
 ## Objective
 
 A native macOS app that lets me do my daily iTop work without opening the iTop web UI.

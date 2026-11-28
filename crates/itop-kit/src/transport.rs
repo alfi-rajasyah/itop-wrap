@@ -55,12 +55,35 @@ pub mod url_error {
 }
 
 /// One HTTP request, as `URLRequest` held it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` is written by hand, like `Credentials` and `RestOperation`: the body is the
+/// urlencoded form with `auth_pwd`, so only its length is shown.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &self.headers)
+            .field("body", &BodyLength(self.body.len()))
+            .finish()
+    }
+}
+
+/// A request body in `Debug` output: `<N bytes>`, never the bytes.
+pub(crate) struct BodyLength(pub(crate) usize);
+
+impl std::fmt::Debug for BodyLength {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes>", self.0)
+    }
 }
 
 impl HttpRequest {

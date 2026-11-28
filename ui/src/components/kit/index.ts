@@ -8,6 +8,7 @@ export * from "./Composer";
 export * from "./Detail";
 export * from "./Dialog";
 export * from "./DropdownField";
+export * from "./focus";
 export * from "./Form";
 export * from "./IconButton";
 export * from "./icons";

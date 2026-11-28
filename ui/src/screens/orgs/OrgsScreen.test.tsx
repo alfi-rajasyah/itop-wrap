@@ -77,8 +77,9 @@ describe('OrgsScreen (section 12)', () => {
     expect(spy).toHaveBeenCalledWith('options', { type: 'setIncludeClosed', includeClosed: true })
     expect(await screen.findByRole('heading', { name: 'Tickets' })).toBeInTheDocument()
     expect(await screen.findByText(/^All tickets, any time/, { selector: 'p' })).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: /View options/ }))
-    await userEvent.click(await screen.findByRole('menuitem', { name: 'Back to default view' }))
+    // Like the ticket lists' View menu, the checkbox leaves the menu open.
+    expect(menu).toBeInTheDocument()
+    await userEvent.click(await within(menu).findByRole('menuitem', { name: 'Back to default view' }))
     expect(spy).toHaveBeenCalledWith('options', { type: 'reset' })
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Open tickets' })).toBeInTheDocument())
   })
